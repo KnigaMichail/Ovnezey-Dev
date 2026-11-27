@@ -27,6 +27,14 @@ class StoryContentTest {
     fun hotspotsStayAboveTextPanel() = assertEquals(emptyList(), StoryChecks.hotspotsUnderTextPanel(story))
 
     @Test
+    fun everyLocationHasAnImageExceptPendingOnes() {
+        val dir = listOf("../app/src/main/assets/locations", "app/src/main/assets/locations").map { File(it) }.first { it.isDirectory }
+        val pending = setOf("ark_lab") // картинки пока нет, показывается тёмная заглушка
+        val missing = story.locations.keys.filter { !File(dir, "$it.png").isFile } - pending
+        assertEquals(emptyList(), missing)
+    }
+
+    @Test
     fun noFlagIsReadWithoutBeingSet() = assertEquals(emptySet(), StoryChecks.flagsNeverSet(story))
 
     @Test

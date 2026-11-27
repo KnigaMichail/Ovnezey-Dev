@@ -51,6 +51,15 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         if (nx in 0f..1f && ny in 0f..1f) onDebugPoint?.invoke(nx, ny)
     }
 
+    private var fx: List<LocationFx> = emptyList()
+    private val fxPainter = LocationFxPainter(context)
+
+    /** Анимации поверх картинки локации; пустой список выключает анимацию. */
+    fun setEffects(list: List<LocationFx>) {
+        fx = list
+        invalidate()
+    }
+
     fun setLocationImage(bitmap: Bitmap?) {
         locationBitmap = bitmap
         invalidate()
@@ -77,6 +86,10 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         val bitmap = locationBitmap
         if (bitmap != null) {
             canvas.drawBitmap(bitmap, null, sceneRect, bitmapPaint)
+            if (fx.isNotEmpty()) {
+                fxPainter.draw(canvas, fx, sceneRect, android.os.SystemClock.uptimeMillis())
+                postInvalidateOnAnimation()
+            }
         } else {
             fillPaint.color = PLACEHOLDER
             canvas.drawRect(sceneRect, fillPaint)

@@ -407,19 +407,19 @@ sam: Видел. Поэтому и удивляюсь, что ты ещё спо
 |en I looked around the room. Before leaving, it was worth making sure everything at home was in place.
 @goto apt_hub
 
-# Осмотр квартиры. Координаты подогнаны под временную картинку locations/apartment.png, после финального арта перемерить.
+# Осмотр квартиры. Координаты подогнаны под locations/apartment.png (y+h не больше 0.80).
 # Нижние ~17% экрана закрывает панель текста: области должны лежать выше, y+h не больше 0.80.
 @scene apt_hub
 @explore
-* table 0.71 0.55 0.22 0.25 Стол -> apt_table
+* table 0.00 0.66 0.35 0.14 Стол -> apt_table
 |en Table
-* ellis 0.59 0.60 0.11 0.20 ЭЛЛИС -> apt_ellis_talk
+* ellis 0.50 0.64 0.10 0.16 ЭЛЛИС -> apt_ellis_talk
 |en ELLIS
-* sam 0.39 0.46 0.19 0.34 Сэм -> apt_sam_talk
+* sam 0.58 0.56 0.11 0.22 Сэм -> apt_sam_talk
 |en Sam
-* door 0.92 0.36 0.07 0.42 Входная дверь -> apt_door
+* door 0.80 0.15 0.13 0.63 Входная дверь -> apt_door
 |en Front door
-* done 0.04 0.70 0.20 0.10 Идти на работу -> ch1_city
+* done 0.28 0.74 0.24 0.06 Идти на работу -> ch1_city
 |en Head to work
 
 @scene apt_again
@@ -538,8 +538,12 @@ guard@right: Проходи, пятьсот двадцать четвёртый.
 |en Though I broke that last rule regularly.
 > Вдруг линия ухнула и остановилась. На панели что-то замигало.
 |en Suddenly the line thudded and stopped. Something flashed on the panel.
+@location plant_terminal Плавильня. Терминал
+|en The Smelter. Terminal
 @show terminal ERROR: UNSTABLE FEED
 |en ERROR: UNSTABLE FEED
+@location plant_terminal_error Плавильня. Терминал неисправен
+|en The Smelter. Terminal faulty
 > Судя по показаниям, в одном из соединений нарушился контакт.
 |en Judging by the readings, the contact in one of the connections had broken.
 worker@right: Что там?
@@ -559,13 +563,17 @@ charlie: Они будут идти полсмены, а простой запи
 |en Call the technical service.
 
 @scene ch1_repair
-> Я достал инструменты. Один из пучков проводов отошёл от клеммной колодки.
-|en I took out my tools. One bundle of wires had come away from the terminal block.
+@location plant_terminal_open Плавильня. Терминал открыт
+|en The Smelter. Terminal open
+> Я достал инструменты и открыл крышку. Один из пучков проводов отошёл от клеммной колодки.
+|en I took out my tools and opened the cover. One bundle of wires had come away from the terminal block.
 @minigame wires 3 0 Соединить провода -> ch1_repair_ok
 |en Connect the wires
 
 @scene ch1_repair_ok
 @set CH1_REPAIRED_MACHINE
+@location plant_terminal_fixed Плавильня. Терминал исправен
+|en The Smelter. Terminal repaired
 > Линия вздрогнула и пошла. Показания выровнялись.
 |en The line shuddered and started. The readings evened out.
 > Убирая крышку, я заметил в нише за колодкой плату с выцветшим красным крестом. Старый блок заводского медпункта, кто-то спрятал его здесь как запчасть.
@@ -579,6 +587,7 @@ charlie: Диагностический модуль. ЭЛЛИС говорил�
 
 @scene ch1_tech
 @set CH1_CALLED_TECHNICIANS
+@location plant_terminal_open
 > Я закрыл панель и вызвал специалиста. Через некоторое время подошёл сотрудник обслуживающей компании. Он быстро проверил соединение и заменил повреждённый элемент.
 |en I closed the panel and called a specialist. After a while an employee of the service company came over. He quickly checked the connection and replaced the damaged part.
 technician@right: В следующий раз не пытайтесь ремонтировать оборудование самостоятельно.
@@ -589,9 +598,12 @@ charlie@left: Я и не пытался.
 |en He looked at the tools in my hands.
 technician: Конечно.
 |en Of course.
+@location plant_terminal
 @goto ch1_crate
 
 @scene ch1_crate
+@location plant_scrap Плавильня. Участок лома
+|en The Smelter. Scrap section
 > На соседнем участке сортировали лом. Один контейнер стоял отдельно от остальных, у стены, и из его щелей что-то медленно сочилось на пол: тёмная вязкая жижа.
 |en On the neighboring section scrap was being sorted. One container stood apart from the rest, by the wall, and something dark and viscous oozed slowly from its seams onto the floor.
 > На боку мигала маркировка: СПИСАНО. ПОДЛЕЖИТ УНИЧТОЖЕНИЮ. Под ней виднелась полустёртая наклейка с номером: ...513
@@ -653,6 +665,8 @@ charlie: Просто хлам.
 @goto ch1_creditor
 
 @scene ch1_creditor
+@location plant_workplace Плавильня. Рабочее место
+|en The Smelter. Workstation
 > Не успел я пройти и десяти шагов, как мне перегородили дорогу.
 |en I had not gone ten steps before someone blocked my way.
 creditor1@right: Эй, пятьсот двадцать четвёртый! Да, ты. Я с тобой говорю. Знаешь, кто я?
@@ -722,6 +736,8 @@ creditor1: Вот именно, вечером!
 @goto ch1_payday
 
 @scene ch1_payday
+@location plant_hall Плавильня. Цех
+|en The Smelter. Shop floor
 > До конца смены я работал молча. Гул цеха не давал думать, и это было почти облегчением.
 |en Until the end of the shift I worked in silence. The drone of the shop did not let me think, and that was almost a relief.
 > Когда прозвучал сигнал, терминал выдал расчёт: шестьдесят кредитов. После вычета за жильё, питание и мой отцовский долг.
@@ -860,6 +876,8 @@ ellis@right: Подтверждаю. Замок переведён в режим
 @scene ch1_break
 > Дверь выдержала два удара. На третьем замок вылетел вместе с куском косяка.
 |en The door withstood two blows. On the third the lock flew out together with a piece of the frame.
+@location apartment_wrecked Квартира Чарли. Выбитая дверь
+|en Charlie's apartment. Broken door
 creditor1@right: Вот и мы!
 |en Here we are!
 > Двое здоровяков шагнули внутрь. Один схватил меня за воротник, второй потянулся к карману.

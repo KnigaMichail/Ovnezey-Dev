@@ -166,6 +166,7 @@ class MainActivity : BaseActivity() {
         val location = r.state.location
         if (location != shownLocation) {
             scene.setLocationImage(location?.let { AssetImages.location(this, it) })
+            scene.setEffects(location?.let { LocationFx.load(this, it) } ?: emptyList())
             shownLocation = location
         }
         if (selectedItem != null && r.inventoryItems.none { it.id == selectedItem }) selectedItem = null
