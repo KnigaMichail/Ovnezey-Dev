@@ -79,10 +79,13 @@ enum class MinigameKind(val code: String) {
     }
 }
 
-/** Вид экранной вставки: анимированный город или терминал с ошибкой. */
+/** Вид экранной вставки: анимированный город, терминал с ошибкой или дверь под ударами. */
 enum class ShowKind(val code: String) {
     CITY("city"),
-    TERMINAL("terminal");
+    TERMINAL("terminal"),
+
+    /** Дверь под ударами: целая, потом выбитая. Текст это подпись внизу. */
+    DOOR("door");
 
     companion object {
         fun fromCode(code: String): ShowKind? = entries.firstOrNull { it.code == code }

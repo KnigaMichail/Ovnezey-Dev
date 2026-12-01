@@ -39,6 +39,12 @@ class MinigameTest {
     }
 
     @Test
+    fun doorShowIsParsedAndTranslated() {
+        val r = StoryRunner(ScriptParser.parse("@scene start\n@show door БАМ!\n|en BANG!\n@end\n"), language = Language.EN)
+        assertEquals(Step.Show(ShowKind.DOOR, "BANG!"), r.step)
+    }
+
+    @Test
     fun invalidDefinitionsAreRejected() {
         assertFailsWith<StoryParseException> { parse("@minigame dance 5 0 X\n@end") }
         assertFailsWith<StoryParseException> { parse("@minigame fight 5 0 X\n@end") }

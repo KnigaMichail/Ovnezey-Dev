@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -12,6 +13,7 @@ import android.view.View
 import ru.uralgamebuilding.ovnezey.engine.MinigameKind
 import ru.uralgamebuilding.ovnezey.engine.ShowKind
 import ru.uralgamebuilding.ovnezey.engine.TapMeter
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -28,7 +30,7 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     /** `true` успех, `false` провал. Для вставок всегда `true` (игрок нажал, чтобы продолжить). */
     var onFinished: ((Boolean) -> Unit)? = null
 
-    private enum class Mode { NONE, WAKE, BADGE, CRATE, FIGHT, WIRES, CITY, TERMINAL }
+    private enum class Mode { NONE, WAKE, BADGE, CRATE, FIGHT, WIRES, CITY, TERMINAL, DOOR }
 
     private var mode = Mode.NONE
     private var active = false
@@ -55,15 +57,16 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     private var dragX = 0f
     private var dragY = 0f
 
-    private class Building(val x: Float, val w: Float, val h: Float, val layer: Int, val seed: Int)
-    private class Person(val x0: Float, val y: Float, val speed: Float, val delay: Long, val near: Boolean)
-    private class Neon(val x: Float, val y: Float, val w: Float, val h: Float, val color: Int, val period: Long, val phase: Long)
-    private val buildings = ArrayList<Building>()
-    private val people = ArrayList<Person>()
-    private val neons = ArrayList<Neon>()
-
     private val paint = Paint().apply { isAntiAlias = false }
     private val bitmapPaint = Paint().apply { isAntiAlias = false; isFilterBitmap = false }
+    private val spritePaint = Paint().apply { isAntiAlias = false; isFilterBitmap = true }
+    private val fxPainter = LocationFxPainter(context)
+    private val spriteCache = HashMap<String, Bitmap?>()
+    private var backdrop: Bitmap? = null
+    private val hits = ArrayList<Triple<Float, Float, Long>>()
+    private val cityV1: Bitmap? by lazy { AssetImages.location(context, "eden_street") }
+    private val cityV2: Bitmap? by lazy { AssetImages.location(context, "eden_real") }
+    private val cityFx: List<LocationFx> by lazy { LocationFx.load(context, "eden_street") }
     private val textPaint = Paint().apply { isAntiAlias = false }
     private var unit = 1
     private var ox = 0
@@ -84,8 +87,9 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     }
 
     /** [reveal] картинка следующей локации: «Очнуться» раскрывает её горизонтальной щелью из чёрного экрана. */
-    fun startMinigame(kind: MinigameKind, count: Int, seconds: Int, label: String, easyMode: Boolean, reveal: Bitmap? = null) {
+    fun startMinigame(kind: MinigameKind, count: Int, seconds: Int, label: String, easyMode: Boolean, reveal: Bitmap? = null, backdropImage: Bitmap? = null) {
         reset()
+        backdrop = backdropImage
         this.label = label
         this.easy = easyMode
         this.count = if (easyMode && kind != MinigameKind.WIRES && kind != MinigameKind.BADGE) max(2, (count * 0.7f).toInt()) else count
@@ -101,16 +105,21 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         begin()
     }
 
-    fun startShow(kind: ShowKind, text: String) {
+    fun startShow(kind: ShowKind, text: String, backdropImage: Bitmap? = null) {
         reset()
+        backdrop = backdropImage
         label = text
-        mode = if (kind == ShowKind.CITY) Mode.CITY.also { buildCity() } else Mode.TERMINAL
+        mode = when (kind) {
+            ShowKind.CITY -> Mode.CITY
+            ShowKind.TERMINAL -> Mode.TERMINAL
+            ShowKind.DOOR -> Mode.DOOR
+        }
         begin()
     }
 
     private fun reset() {
         shownOpen = 0f; taps = 0; tapMs = 0L; doneMs = 0L; shake = 0f; failed = false
-        dragWire = -1; wires = emptyList(); finished = false
+        dragWire = -1; wires = emptyList(); finished = false; hits.clear()
     }
 
     private fun begin() {
@@ -128,6 +137,23 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     }
 
     // ------------------------------------------------------------------ рисование
+
+    private fun sprite(name: String): Bitmap? = spriteCache.getOrPut(name) { AssetImages.bitmap(context, "sprites/$name.png") }
+
+    private fun picture(bmp: Bitmap?, x: Float, y: Float, w: Float, h: Float, alpha: Int = 255) {
+        val b = bmp ?: return
+        spritePaint.alpha = alpha
+        canvasRef?.drawBitmap(b, null, RectF(fx(x), fy(y), fx(x + w), fy(y + h)), spritePaint)
+        spritePaint.alpha = 255
+    }
+
+    /** Текущая локация на весь экран, затемнённая на [dim] из 255; без картинки тёмная заливка. */
+    private fun backdropDim(dim: Int) {
+        val c = canvasRef ?: return
+        val bd = backdrop
+        if (bd != null) c.drawBitmap(bd, null, Rect(fx(0f).toInt(), fy(0f).toInt(), fx(320f).toInt(), fy(180f).toInt()), bitmapPaint) else box(0f, 0f, 320f, 180f, 0xFF14161C.toInt())
+        box(0f, 0f, 320f, 180f, Color.argb(dim, 0, 0, 0))
+    }
 
     private fun fx(v: Float) = ox + v * unit
     private fun fy(v: Float) = oy + v * unit
@@ -195,6 +221,7 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
             Mode.WIRES -> drawWires(t)
             Mode.CITY -> drawCity(t)
             Mode.TERMINAL -> drawTerminal(t)
+            Mode.DOOR -> drawDoor(t)
             Mode.NONE -> {}
         }
         if (active) postInvalidateOnAnimation()
@@ -239,88 +266,100 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         }
     }
 
-    // ---- Пропуск
+    // ---- Пропуск: терминал и карточка из спрайтов
     private fun drawBadge(t: Long) {
-        box(0f, 0f, 320f, 180f, 0xFF14161C.toInt())
-        box(96f, 24f, 128f, 128f, 0xFF2A2D38.toInt())
-        box(100f, 28f, 120f, 120f, 0xFF3A3E4C.toInt())
-        val screenOk = tapMs != 0L && SystemClock.uptimeMillis() - tapMs > 380
-        box(112f, 40f, 96f, 32f, if (screenOk) 0xFF1E6B3A.toInt() else 0xFF0E2A1A.toInt())
-        if (screenOk) text("OK", 56f, 1, Color.WHITE) else if ((t / 400) % 2 == 0L) box(150f, 52f, 20f, 3f, 0xFF3ADA7A.toInt())
-        box(124f, 92f, 72f, 10f, 0xFF0A0A10.toInt())
-        box(126f, 94f, 68f, 2f, if (screenOk) 0xFF3ADA7A.toInt() else 0xFFB02020.toInt())
-        var cardY = 150f + (if (tapMs == 0L) sin(t / 300.0).toFloat() * 2f else 0f)
-        if (tapMs != 0L) {
-            val k = ((SystemClock.uptimeMillis() - tapMs) / 350f).coerceIn(0f, 1f)
-            cardY = 150f + (84f - 150f) * k
-        }
-        box(138f, cardY, 44f, 28f, 0xFFD8DCE8.toInt())
-        box(142f, cardY + 6f, 10f, 8f, 0xFFC8A838.toInt())
-        box(142f, cardY + 20f, 30f, 2f, 0xFF5A6078.toInt())
+        backdropDim(150)
+        val ok = tapMs != 0L && SystemClock.uptimeMillis() - tapMs > 480
+        val term = sprite(if (ok) "badge_ok" else "badge_idle")
+        val termH = 132f
+        val termW = if (term != null) termH * term.width / term.height else 80f
+        val ty = 28f
+        picture(term, 160f - termW / 2, ty, termW, termH)
+        val slotY = ty + termH * 0.56f
+        val card = sprite("badge_card")
+        val cardH = 40f
+        val cardW = if (card != null) cardH * card.width / card.height else 27f
+        val k = if (tapMs == 0L) 0f else ((SystemClock.uptimeMillis() - tapMs) / 450f).coerceIn(0f, 1f)
+        val ease = k * k * (3f - 2f * k)
+        val bob = if (tapMs == 0L) sin(t / 300.0).toFloat() * 2f else 0f
+        val cx = 62f + (160f - 62f) * ease
+        val cy = 150f + bob + (slotY - 150f) * ease
+        if (!ok) picture(card, cx - cardW / 2, cy - cardH / 2, cardW, cardH)
         text(label, 12f, 1, PixelUi.ACCENT)
-        if (screenOk && SystemClock.uptimeMillis() - tapMs > 800) end(true)
+        if (ok && SystemClock.uptimeMillis() - tapMs > 1100) end(true)
     }
 
-    // ---- Контейнер
+    // ---- Контейнер: закрытый и открытый спрайты, трещины и ооз кодом
     private fun drawCrate(t: Long, dt: Float) {
-        box(0f, 0f, 320f, 180f, 0xFF16181E.toInt())
+        backdropDim(140)
         shake = max(0f, shake - dt * 5f)
         val sx = if (shake > 0f) sin(t / 25.0).toFloat() * 3f * shake else 0f
         val burst = doneMs != 0L
-        val k = if (burst) ((SystemClock.uptimeMillis() - doneMs) / 500f).coerceIn(0f, 1f) else 0f
-        // ооз
-        val oozeLen = 6f + 14f * ((taps.toFloat() / count) + 0.2f)
-        for (i in 0..4) {
-            val x = 118f + i * 20f + sx
-            val len = oozeLen * (0.6f + 0.4f * sin(t / 600.0 + i).toFloat().let { (it + 1f) / 2f })
-            box(x, 134f, 3f, len, 0xFF1C2A1A.toInt())
-            box(x - 1f, 134f + len, 5f, 3f, 0xFF2E4A24.toInt())
+        val k = if (burst) ((SystemClock.uptimeMillis() - doneMs) / 600f).coerceIn(0f, 1f) else 0f
+        val img = sprite(if (burst) "crate_open" else "crate_closed")
+        val h = 112f * (1f + (if (burst) 0.06f * sin(k * PI).toFloat() else 0f))
+        val w = if (img != null) h * img.width / img.height else 100f
+        val left = 160f - w / 2 + sx
+        val top = 148f - h
+        if (!burst) {
+            val len = 6f + 16f * (taps.toFloat() / count + 0.2f)
+            for (i in 0..4) {
+                val x = 160f - w * 0.32f + i * w * 0.16f + sx
+                val l = len * (0.6f + 0.4f * (sin(t / 600.0 + i).toFloat() + 1f) / 2f)
+                box(x, 142f, 3f, l, 0xFF1C2A1A.toInt())
+                box(x - 1f, 142f + l, 5f, 3f, 0xFF2E4A24.toInt())
+            }
         }
-        box(106f + sx, 60f, 108f, 76f, 0xFF4A4036.toInt())
-        for (i in 0..3) box(106f + sx, 60f + i * 19f, 108f, 2f, 0xFF2E2820.toInt())
-        for (i in 0..1) for (j in 0..1) box(110f + sx + i * 96f, 64f + j * 66f, 3f, 3f, 0xFF8A8070.toInt())
-        // трещины
-        val rnd = Random(11)
-        for (i in 0 until taps) {
-            val cx = 120f + rnd.nextInt(80) + sx
-            val cy = 66f + rnd.nextInt(60)
-            box(cx, cy, 2f, 10f, Color.BLACK)
-            box(cx + 2f, cy + 4f, 8f, 2f, Color.BLACK)
+        picture(img, left, top, w, h)
+        if (!burst) {
+            val rnd = Random(11)
+            for (i in 0 until taps) {
+                val cx = left + w * (0.2f + 0.6f * rnd.nextFloat())
+                val cy = top + h * (0.45f + 0.4f * rnd.nextFloat())
+                box(cx, cy, 2f, 9f, 0xFF05070A.toInt())
+                box(cx + 2f, cy + 4f, 7f, 2f, 0xFF05070A.toInt())
+            }
         }
-        val lidY = 50f - k * 70f
-        box(102f + sx, lidY, 116f, 12f, 0xFF5C5044.toInt())
-        box(102f + sx, lidY, 116f, 2f, 0xFF8A7C68.toInt())
-        text(label, 20f, 1, PixelUi.ACCENT)
+        text(label, 16f, 1, PixelUi.ACCENT)
         box(80f, 168f, 160f, 4f, 0xFF202030.toInt())
         box(80f, 168f, 160f * (taps.toFloat() / count).coerceIn(0f, 1f), 4f, PixelUi.ACCENT)
         if (burst && k >= 1f) end(true)
     }
 
-    // ---- Отбиться
+    // ---- Отбиться: текущая локация трясётся, удары вспыхивают в месте нажатия
     private fun drawFight(t: Long, dt: Float) {
         val total = seconds * 1000L
         val left = (total - t).coerceAtLeast(0)
         val danger = 1f - left.toFloat() / total
-        box(0f, 0f, 320f, 180f, lerp(0xFF16141A.toInt(), 0xFF3A1414.toInt(), danger))
         shake = max(0f, shake - dt * 6f)
-        val sx = sin(t / 30.0).toFloat() * (1f + 4f * danger + 3f * shake)
-        box(108f + sx, 24f, 104f, 130f, 0xFF4E3A2A.toInt())
-        box(112f + sx, 28f, 96f, 122f, 0xFF6A5038.toInt())
-        for (i in 0..3) box(112f + sx, 28f + i * 30f, 96f, 2f, 0xFF3A2A1C.toInt())
-        box(190f + sx, 88f, 6f, 10f, 0xFFB8B8C0.toInt())
-        if (shake > 0.2f) box(130f + (taps % 5) * 10f, 50f + (taps % 3) * 20f, 14f, 14f, Color.argb((200 * shake).toInt(), 255, 220, 120))
+        val amp = (0.5f + 2.5f * danger + 3f * shake) * unit
+        val c = canvasRef ?: return
+        c.save()
+        c.translate(sin(t / 31.0).toFloat() * amp, sin(t / 47.0).toFloat() * amp * 0.6f)
+        val bd = backdrop
+        if (bd != null) c.drawBitmap(bd, null, Rect(fx(0f).toInt(), fy(0f).toInt(), fx(320f).toInt(), fy(180f).toInt()), bitmapPaint) else box(0f, 0f, 320f, 180f, 0xFF16141A.toInt())
+        c.restore()
+        box(0f, 0f, 320f, 180f, Color.argb((120 * danger).toInt(), 150, 0, 0))
+        val now = SystemClock.uptimeMillis()
+        for (hit in hits) {
+            val age = (now - hit.third) / 260f
+            if (age in 0f..1f) {
+                val s = 6f + 10f * age
+                box(hit.first - s / 2, hit.second - s / 2, s, s, Color.argb((220 * (1f - age)).toInt(), 255, 240, 170))
+            }
+        }
         box(0f, 0f, 320f * (left.toFloat() / total), 5f, 0xFFD03030.toInt())
-        text(label, 14f, 1, PixelUi.ACCENT)
+        box(88f, 8f, 144f, 14f, Color.argb(170, 0, 0, 0))
+        text(label, 15f, 1, PixelUi.ACCENT)
         box(80f, 168f, 160f, 4f, 0xFF202030.toInt())
-        val p = (taps.toFloat() / count).coerceIn(0f, 1f)
-        box(80f, 168f, 160f * p, 4f, 0xFF3ADA7A.toInt())
+        box(80f, 168f, 160f * (taps.toFloat() / count).coerceIn(0f, 1f), 4f, 0xFF3ADA7A.toInt())
         if (doneMs == 0L) {
-            if (taps >= count) { doneMs = SystemClock.uptimeMillis(); failed = false }
-            else if (left == 0L) { doneMs = SystemClock.uptimeMillis(); failed = true }
+            if (taps >= count) { doneMs = now; failed = false }
+            else if (left == 0L) { doneMs = now; failed = true }
         } else {
-            val k = ((SystemClock.uptimeMillis() - doneMs) / 350f).coerceIn(0f, 1f)
-            val c = if (failed) Color.argb((255 * k).toInt(), 160, 0, 0) else Color.argb((255 * k).toInt(), 255, 255, 255)
-            box(0f, 0f, 320f, 180f, c)
+            val k = ((now - doneMs) / 350f).coerceIn(0f, 1f)
+            val col = if (failed) Color.argb((255 * k).toInt(), 160, 0, 0) else Color.argb((255 * k).toInt(), 255, 255, 255)
+            box(0f, 0f, 320f, 180f, col)
             if (k >= 1f) end(!failed)
         }
     }
@@ -363,78 +402,61 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         }
     }
 
-    // ---- Город
-    private fun buildCity() {
-        buildings.clear(); people.clear(); neons.clear()
-        val rnd = Random(7)
-        for (layer in 0..2) {
-            var x = -8f
-            while (x < 330f) {
-                val w = 14f + rnd.nextInt(18)
-                buildings += Building(x, w, 38f + layer * 18f + rnd.nextInt(30), layer, rnd.nextInt(1_000_000))
-                x += w + rnd.nextInt(3)
-            }
-        }
-        val neonColors = intArrayOf(0xFFFF3C8C.toInt(), 0xFF3CE0FF.toInt(), 0xFFFFD23C.toInt(), 0xFF7CFF5C.toInt(), 0xFFB45CFF.toInt())
-        for (i in 0..8) {
-            neons += Neon(14f + i * 36f + rnd.nextInt(10), 52f + rnd.nextInt(50), 14f + rnd.nextInt(14), 6f + rnd.nextInt(6), neonColors[i % neonColors.size], 500L + rnd.nextInt(900), rnd.nextInt(1000).toLong())
-        }
-        for (i in 0 until 26) {
-            val near = i % 2 == 0
-            people += Person(rnd.nextInt(320).toFloat(), if (near) 160f else 148f, (if (rnd.nextBoolean()) 1f else -1f) * (4f + rnd.nextInt(8)), 300L + i * 130L, near)
-        }
-    }
-
+    // ---- Город: фон V1 с вывесками и силуэтами, мерцание, фон V2 и заголовок
     private fun drawCity(t: Long) {
-        for (y in 0 until 140 step 4) box(0f, y.toFloat(), 320f, 4f, lerp(0xFF04050C.toInt(), 0xFF1E2750.toInt(), y / 140f))
-        for (i in 0..5) box(((i * 70f) + t / 80f) % 360f - 30f, 10f + i * 7f, 50f, 2f, 0xFF2A3A70.toInt())
-        for (b in buildings) {
-            val base = 140f
-            val color = when (b.layer) { 0 -> 0xFF0E1226.toInt(); 1 -> 0xFF151A34.toInt(); else -> 0xFF1D2342.toInt() }
-            box(b.x, base - b.h, b.w, b.h, color)
-            var wy = base - b.h + 4f
-            var row = 0
-            while (wy < base - 4f) {
-                var wx = b.x + 3f
-                var col = 0
-                while (wx < b.x + b.w - 3f) {
-                    val hsh = (b.seed + row * 31 + col * 17) and 0xFFFF
-                    val blink = hsh % 13 == 0
-                    val lit = if (blink) ((t / 700) + hsh) % 2 == 0L else hsh % 3 != 0
-                    if (lit) box(wx, wy, 2f, 2f, if (b.layer == 2) 0xFFE8D890.toInt() else 0xFF7A7048.toInt())
-                    wx += 5f; col++
-                }
-                wy += 6f; row++
-            }
+        val flickerStart = 4200L
+        val v2Start = 5600L
+        val showV2 = when {
+            t < flickerStart -> false
+            t < v2Start -> ((t - flickerStart) / 90L).let { (it * 2654435761L ushr 7) % 3L == 0L }
+            else -> true
         }
-        for (n in neons) {
-            val on = ((t + n.phase) / n.period) % 4 != 0L
-            val c = if (on) n.color else lerp(n.color, Color.BLACK, 0.8f)
-            box(n.x - 1f, n.y - 1f, n.w + 2f, n.h + 2f, 0xFF05060C.toInt())
-            box(n.x, n.y, n.w, n.h, c)
-            if (on) {
-                box(n.x + 2f, n.y + 2f, n.w * 0.3f, n.h - 4f, Color.WHITE)
-                box(n.x + n.w * 0.55f, n.y + 2f, n.w * 0.3f, 2f, Color.WHITE)
-            }
+        val img = if (showV2) cityV2 else cityV1
+        val c = canvasRef ?: return
+        if (img != null) c.drawBitmap(img, null, Rect(fx(0f).toInt(), fy(0f).toInt(), fx(320f).toInt(), fy(180f).toInt()), bitmapPaint) else box(0f, 0f, 320f, 180f, 0xFF10142A.toInt())
+        val layer = when {
+            showV2 || t >= v2Start -> 0f
+            t >= flickerStart -> if (((t - flickerStart) / 70L) % 2L == 0L) 1f else 0.25f
+            else -> 1f
         }
-        box(0f, 140f, 320f, 40f, 0xFF0A0B14.toInt())
-        box(0f, 140f, 320f, 2f, 0xFF2A3A70.toInt())
-        for (p in people) {
-            if (t < p.delay) continue
-            val a = ((t - p.delay) / 700f).coerceIn(0f, 1f)
-            val x = ((p.x0 + p.speed * t / 1000f) % 340f + 340f) % 340f - 10f
-            val h = if (p.near) 10f else 7f
-            val w = if (p.near) 4f else 3f
-            val c = Color.argb((255 * a).toInt(), 4, 4, 10)
-            box(x, p.y - h, w, h, c)
-            box(x, p.y - h - w, w, w, c)
+        if (layer > 0f) fxPainter.draw(c, cityFx, Rect(fx(0f).toInt(), fy(0f).toInt(), fx(320f).toInt(), fy(180f).toInt()), t, layer)
+        if (t in flickerStart until v2Start) {
+            val n = ((t - flickerStart) / 55L).toInt()
+            for (i in 0 until 4) box(0f, ((n * 37 + i * 53) % 170).toFloat(), 320f, 1f + (i % 2), Color.argb(70, 220, 240, 255))
         }
-        val ta = ((t - 2500) / 1000f).coerceIn(0f, 1f)
+        val ta = ((t - 5800L) / 1000f).coerceIn(0f, 1f)
         if (ta > 0f) {
             box(40f, 54f, 240f, 40f, Color.argb((170 * ta).toInt(), 0, 0, 0))
             text(label, 74f, 2, PixelUi.ACCENT, (255 * ta).toInt())
         }
-        if (t > 4200) hint(t)
+        if (t > 7200) hint(t)
+    }
+
+    // ---- Дверь под ударами: целая, три удара, выбитая
+    private fun drawDoor(t: Long) {
+        backdropDim(140)
+        val knocks = longArrayOf(700, 1500, 2300)
+        val breakAt = 3000L
+        var amp = 0f
+        var flash = 0f
+        for (k in knocks) {
+            val age = (t - k) / 380f
+            if (age in 0f..1f) { amp = max(amp, 1f - age); flash = max(flash, 0.35f * (1f - age)) }
+        }
+        val broken = t >= breakAt
+        if (broken) {
+            val age = ((t - breakAt) / 500f).coerceIn(0f, 1f)
+            amp = max(amp, 1.8f * (1f - age))
+            flash = max(flash, 0.9f * (1f - age))
+        }
+        val img = sprite(if (broken) "door_broken" else "door_intact")
+        val h = 150f
+        val w = if (img != null) h * img.width / img.height else 80f
+        val sx = if (amp > 0f) sin(t / 22.0).toFloat() * 3f * amp else 0f
+        picture(img, 160f - w / 2 + sx, 14f, w, h)
+        if (flash > 0f) box(0f, 0f, 320f, 180f, Color.argb((255 * flash).toInt(), 255, 255, 255))
+        text(label, 168f, 1, PixelUi.ACCENT, if (broken && (t / 450) % 2 == 0L) 120 else 255)
+        if (t > 3600) hint(t)
     }
 
     // ---- Терминал с ошибкой
@@ -469,9 +491,17 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
                         taps++; shake = 1f
                         if (taps >= count) doneMs = now
                     }
-                    Mode.FIGHT -> if (doneMs == 0L) { taps++; shake = 1f }
-                    Mode.CITY -> if (now - startMs > 4200) end(true)
+                    Mode.FIGHT -> if (doneMs == 0L) {
+                        taps++; shake = 1f
+                        hits.add(Triple(logicalX(event.x).coerceIn(10f, 310f), logicalY(event.y).coerceIn(10f, 170f), now))
+                        if (hits.size > 8) hits.removeAt(0)
+                    }
+                    Mode.CITY -> {
+                        val t = now - startMs
+                        if (t > 7200) end(true) else if (t in 1500L..5700L) startMs = now - 5700L // пропуск к заголовку
+                    }
                     Mode.TERMINAL -> if (now - startMs > 600) end(true)
+                    Mode.DOOR -> if (now - startMs > 3600) end(true)
                     else -> {}
                 }
             }

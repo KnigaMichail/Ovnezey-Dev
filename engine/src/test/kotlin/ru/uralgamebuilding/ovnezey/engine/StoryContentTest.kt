@@ -26,12 +26,38 @@ class StoryContentTest {
     @Test
     fun hotspotsStayAboveTextPanel() = assertEquals(emptyList(), StoryChecks.hotspotsUnderTextPanel(story))
 
+    private val assets: File by lazy {
+        listOf("../app/src/main/assets", "app/src/main/assets").map { File(it) }.first { it.isDirectory }
+    }
+
     @Test
-    fun everyLocationHasAnImageExceptPendingOnes() {
-        val dir = listOf("../app/src/main/assets/locations", "app/src/main/assets/locations").map { File(it) }.first { it.isDirectory }
-        val pending = setOf("ark_lab") // картинки пока нет, показывается тёмная заглушка
-        val missing = story.locations.keys.filter { !File(dir, "$it.png").isFile } - pending
+    fun everyLocationHasAnImage() {
+        val missing = story.locations.keys.filter { !File(assets, "locations/$it.png").isFile }
         assertEquals(emptyList(), missing)
+    }
+
+    @Test
+    fun everyPortraitOfASpeakingCharacterExists() {
+        val missing = story.characters.keys.filter { !File(assets, "portraits/$it.png").isFile }
+        assertEquals(emptyList(), missing)
+    }
+
+    @Test
+    fun locationFxFilesReferenceExistingSpritesAndKnownCommands() {
+        val known = setOf("fan", "sparks", "smoke", "sprite", "standee", "walker")
+        val problems = ArrayList<String>()
+        File(assets, "locations").listFiles { f -> f.extension == "fx" }.orEmpty().forEach { file ->
+            if (!File(assets, "locations/${file.nameWithoutExtension}.png").isFile) problems += "${file.name}: нет картинки локации"
+            file.readLines().forEachIndexed { i, raw ->
+                val parts = raw.substringBefore('#').trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (parts.isEmpty()) return@forEachIndexed
+                if (parts[0] !in known) problems += "${file.name}:${i + 1}: неизвестная команда ${parts[0]}"
+                if (parts[0] in setOf("sprite", "standee", "walker") && !File(assets, "sprites/${parts[1]}.png").isFile) {
+                    problems += "${file.name}:${i + 1}: нет спрайта ${parts[1]}"
+                }
+            }
+        }
+        assertEquals(emptyList(), problems)
     }
 
     @Test

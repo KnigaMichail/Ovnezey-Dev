@@ -186,8 +186,8 @@ class MainActivity : BaseActivity() {
             is Step.Say -> showSay(step)
             is Step.Choose -> showChoices(step)
             is Step.Explore -> showExplore(step)
-            is Step.Minigame -> showEffect { it.startMinigame(step.kind, step.count, step.seconds, step.label, services.settings.easyMinigames, if (step.kind == MinigameKind.WAKE) revealImage() else null) }
-            is Step.Show -> showEffect { it.startShow(step.kind, step.text) }
+            is Step.Minigame -> showEffect { it.startMinigame(step.kind, step.count, step.seconds, step.label, services.settings.easyMinigames, if (step.kind == MinigameKind.WAKE) revealImage() else null, currentLocationImage()) }
+            is Step.Show -> showEffect { it.startShow(step.kind, step.text, currentLocationImage()) }
             Step.End -> showEnd()
         }
         // Пустая панель текста не рисуется: иначе она закрывает нижнюю часть сцены и области осмотра.
@@ -198,6 +198,9 @@ class MainActivity : BaseActivity() {
             backpackButton.visibility = View.GONE
         }
     }
+
+    /** Картинка текущей локации: фон для мини-игр и вставок. */
+    private fun currentLocationImage(): Bitmap? = runner?.state?.location?.let { AssetImages.location(this, it) }
 
     /** Картинка локации, в которую приведёт успех мини-игры «Очнуться»: проверяется на копии состояния. */
     private fun revealImage(): Bitmap? {

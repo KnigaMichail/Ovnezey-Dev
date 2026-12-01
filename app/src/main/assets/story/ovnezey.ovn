@@ -81,6 +81,8 @@ desc: Номер ящика с лома. Взял из любопытства.
 |en Biting my lower lip until it bled, I strained and fell back onto the landing in front of the airtight door.
 > Скользнула мысль: «И как подняться теперь?»
 |en A thought flickered: "How do I get up now?"
+@location ark_door_open Ковчег. Открытая гермодверь
+|en The Ark. Open airtight door
 > Неожиданно дверь шикнула и начала медленно отъезжать в сторону. Клубы оранжеватого дыма вырвались из-под неё. Чёрный силуэт вышагнул на площадку.
 |en Suddenly the door hissed and began to slide slowly aside. Clouds of orange-tinted smoke burst from beneath it. A black silhouette stepped onto the landing.
 > Я хотел крикнуть, но из горла вырвался только хрип. Голубой свет лампы дрожал и расплывался.
@@ -221,6 +223,8 @@ charlie: Ааа!
 |en I cried out when I heard the knocking again. But now it was not those sweeping blows, only a light "knock-knock."
 > Я поспешил открыть дверь. Пробежавшись по паркету, я перешёл на линолеум. Открыв тёмно-коричневую сейф-дверь, я остолбенел: на обычном лестничном пролёте стояла милая брюнеточка с волосами, убранными в конский хвост.
 |en I hurried to open the door. I ran across the parquet onto linoleum. Opening the dark-brown safe-door, I stood stunned: on an ordinary stair landing stood a pretty brunette with her hair in a ponytail.
+@location memory_flat_door_open Воспоминание. Дверь
+|en Memory. The door
 > На ней была сочная жёлтая футболка, такая же кепка, синие джинсы и белые кеды. При ней также была объёмная сумка через плечо.
 |en She wore a bright yellow T-shirt, a matching cap, blue jeans and white sneakers. A bulky bag hung from her shoulder.
 courier@right: Вы заказывали пиццу к четырём часам дня.
@@ -247,6 +251,7 @@ courier: Две тысячи девятнадцатый!
 |en Two thousand nineteen!
 charlie: Ага…
 |en Right...
+@location memory_flat
 > Я закрыл дверь и вернулся в комнатку. Усевшись на диван, я положил коробку с пиццей рядом с собой.
 |en I closed the door and went back to the little room. Sitting down on the sofa, I put the pizza box next to me.
 > Это был сон?..
@@ -588,14 +593,14 @@ charlie: Диагностический модуль. ЭЛЛИС говорил�
 @scene ch1_tech
 @set CH1_CALLED_TECHNICIANS
 @location plant_terminal_open
-> Я закрыл панель и вызвал специалиста. Через некоторое время подошёл сотрудник обслуживающей компании. Он быстро проверил соединение и заменил повреждённый элемент.
-|en I closed the panel and called a specialist. After a while an employee of the service company came over. He quickly checked the connection and replaced the damaged part.
+> Я закрыл панель и вызвал специалиста. Через некоторое время подошла сотрудница обслуживающей компании. Она быстро проверила соединение и заменила повреждённый элемент.
+|en I closed the panel and called a specialist. After a while an employee of the service company came over. She quickly checked the connection and replaced the damaged part.
 technician@right: В следующий раз не пытайтесь ремонтировать оборудование самостоятельно.
 |en Next time, do not try to repair the equipment yourself.
 charlie@left: Я и не пытался.
 |en I was not trying to.
-> Он посмотрел на инструменты в моих руках.
-|en He looked at the tools in my hands.
+> Она посмотрела на инструменты в моих руках.
+|en She looked at the tools in my hands.
 technician: Конечно.
 |en Of course.
 @location plant_terminal
@@ -643,6 +648,8 @@ charlie: Спасибо. Как всегда, очень полезна.
 
 @scene ch1_crate_open
 @set CH1_OPENED_CRATE
+@location crate_inside Ящик 513. Внутри
+|en Crate 513. Inside
 > Скобы лопнули, крышка откинулась. Внутри лежала куча ржавого металлолома: погнутые листы, обрывки кабелей.
 |en The clasps snapped and the lid fell back. Inside lay a heap of rusty scrap: bent sheets, scraps of cable.
 > Из кучи торчали рука и нога проржавевшего робота. Вот и всё. Ничего особенного.
@@ -874,6 +881,8 @@ ellis@right: Подтверждаю. Замок переведён в режим
 @goto ch1_break
 
 @scene ch1_break
+@show door БАМ! БАМ! БАМ!
+|en BANG! BANG! BANG!
 > Дверь выдержала два удара. На третьем замок вылетел вместе с куском косяка.
 |en The door withstood two blows. On the third the lock flew out together with a piece of the frame.
 @location apartment_wrecked Квартира Чарли. Выбитая дверь
