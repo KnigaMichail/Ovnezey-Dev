@@ -130,7 +130,15 @@ sealed interface Node {
         val key: String? = null,
     ) : Node
 
-    data class Choice(val options: List<Option>) : Node
+    data class Choice(
+        val options: List<Option>,
+        val x: Float = DEFAULT_POS,
+        val y: Float = DEFAULT_POS,
+    ) : Node {
+        companion object {
+            const val DEFAULT_POS = 0.5f
+        }
+    }
     data class Goto(val target: String) : Node
     data class SetFlag(val flag: String) : Node
     data class IfGoto(val flag: String, val negate: Boolean, val target: String) : Node

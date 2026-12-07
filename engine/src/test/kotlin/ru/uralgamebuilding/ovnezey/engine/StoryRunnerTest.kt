@@ -119,4 +119,51 @@ class StoryRunnerTest {
             .forEach { assertNull(GameState.decode(it), "должно быть отвергнуто: $it") }
     }
 
+    @Test
+    fun stepChooseReceivesChoicePosWithHiddenOptionsAndRestore() {
+        val s = ScriptParser.parse(
+            """
+            @scenario choicepos_test 1
+            @scene start
+            @set flag_a
+            @choicepos:0.25:0.75
+            @choice
+            [c.1] * Скрытый -> next ? !flag_a
+            |en Hidden
+            [c.2] * Доступный -> next ? flag_a
+            |en Available
+            [c.3] * Обычный -> next
+            |en Regular
+            @scene next
+            @choice
+            [c.4] * По умолчанию -> done
+            @scene done
+            @end
+            """.trimIndent(),
+        )
+        val r = StoryRunner(s)
+        val step1 = r.step as Step.Choose
+        assertEquals(0.25f, step1.x)
+        assertEquals(0.75f, step1.y)
+        assertEquals(listOf("Доступный", "Обычный"), step1.options.map { it.text })
+
+        r.language = Language.EN
+        val stepEn = r.step as Step.Choose
+        assertEquals(0.25f, stepEn.x)
+        assertEquals(0.75f, stepEn.y)
+        assertEquals(listOf("Available", "Regular"), stepEn.options.map { it.text })
+
+        val encoded = SaveFormat.encode(SaveData(r.state, s.scenarioId, s.scenarioVersion, 1L))
+        val decoded = (SaveFormat.decode(encoded) as DecodeResult.Ok).data
+        val restored = (StoryRunner.restore(s, decoded, language = Language.RU) as LoadResult.Loaded).runner
+        val restoredStep = restored.step as Step.Choose
+        assertEquals(0.25f, restoredStep.x)
+        assertEquals(0.75f, restoredStep.y)
+        assertEquals(listOf("Доступный", "Обычный"), restoredStep.options.map { it.text })
+
+        restored.choose(0)
+        val step2 = restored.step as Step.Choose
+        assertEquals(0.5f, step2.x)
+        assertEquals(0.5f, step2.y)
+    }
 }

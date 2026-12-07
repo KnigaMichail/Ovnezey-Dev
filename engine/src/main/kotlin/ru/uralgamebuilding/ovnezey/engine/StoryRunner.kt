@@ -41,7 +41,11 @@ sealed interface Step {
     ) : Step
 
     /** [options] только доступные при текущем состоянии; в [StoryRunner.choose] передаётся индекс в этом списке. */
-    data class Choose(val options: List<Option>) : Step
+    data class Choose(
+        val options: List<Option>,
+        val x: Float = Node.Choice.DEFAULT_POS,
+        val y: Float = Node.Choice.DEFAULT_POS,
+    ) : Step
 
     /** Осмотр локации: доступные сейчас области. */
     data class Explore(val hotspots: List<HotspotView>) : Step
@@ -104,7 +108,9 @@ class StoryRunner(
                 key = node.key,
             )
             is Node.Choice -> Step.Choose(
-                visibleOptions(node).map { it.localized(language, translations, ::formatText) },
+                options = visibleOptions(node).map { it.localized(language, translations, ::formatText) },
+                x = node.x,
+                y = node.y,
             )
             is Node.Explore -> Step.Explore(visibleHotspots(node).map {
                 HotspotView(

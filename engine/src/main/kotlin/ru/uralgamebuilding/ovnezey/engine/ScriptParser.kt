@@ -23,6 +23,7 @@ object ScriptParser {
     private val SAY = Regex("""^([^:@>*#|]+?)(?:@(left|right))?:\s*(.+)$""")
     private val TRANSLATION = Regex("""^\|([a-z]{2})\s+(.+)$""")
     private val ITEM_FIELD = Regex("""^(name|desc|use):\s*(.*)$""")
+    private val CHOICE_POS = Regex("""^@choicepos:([^:\s]+):([^:\s]+)$""")
     private val ID_ONLY = Regex("^$ID$")
 
     private class ItemBuilder(val id: String, val line: Int) {
@@ -54,6 +55,9 @@ object ScriptParser {
         var current: MutableList<Node>? = null
         var options: MutableList<Option>? = null
         var choiceLine = 0
+        var choiceX = Node.Choice.DEFAULT_POS
+        var choiceY = Node.Choice.DEFAULT_POS
+        var pendingChoicePos: Pair<Float, Float>? = null
         var itemBuilder: ItemBuilder? = null
         var explore: ExploreBuilder? = null
         // Принимает строку перевода «|en ...» для последней текстовой строки; null, если переводить нечего.
@@ -62,7 +66,7 @@ object ScriptParser {
         fun closeChoice() {
             val opts = options ?: return
             if (opts.isEmpty()) throw StoryParseException("пустой @choice, нужен хотя бы один вариант «* текст -> сцена»", choiceLine)
-            current!!.add(Node.Choice(opts.toList()))
+            current!!.add(Node.Choice(opts.toList(), choiceX, choiceY))
             options = null
         }
 
@@ -254,7 +258,8 @@ object ScriptParser {
 
             if (line.startsWith("@")) {
                 val parts = line.split(Regex("\\s+"), limit = 2)
-                val cmd = parts[0]
+                val rawCmd = parts[0]
+                val cmd = if (rawCmd == "@choicepos" || rawCmd.startsWith("@choicepos:")) "@choicepos" else rawCmd
                 val arg = parts.getOrNull(1)?.trim().orEmpty()
                 when (cmd) {
                     "@scenario" -> {
@@ -288,6 +293,7 @@ object ScriptParser {
                     "@scene" -> {
                         rejectKey(key, n)
                         closeChoice()
+                        pendingChoicePos = null
                         val name = id(arg, n, "сцены")
                         if (scenes.containsKey(name)) throw StoryParseException("сцена «$name» уже объявлена в строке ${sceneLines[name]}", n)
                         current = mutableListOf<Node>().also { scenes[name] = it }
@@ -296,12 +302,33 @@ object ScriptParser {
                     else -> {
                         val scene = current ?: throw StoryParseException("команда $cmd вне сцены, сначала нужна «@scene имя»", n)
                         when (cmd) {
-                            "@choice" -> { rejectKey(key, n); options = mutableListOf(); choiceLine = n }
-                            "@explore" -> { rejectKey(key, n); explore = ExploreBuilder(n) }
+                            "@choicepos" -> {
+                                rejectKey(key, n)
+                                val m = CHOICE_POS.matchEntire(line)
+                                    ?: throw StoryParseException("ожидается «@choicepos:X:Y», где X и Y числа от 0.0 до 1.0", n)
+                                val x = m.groupValues[1].toFloatOrNull()?.takeIf { it.isFinite() }
+                                    ?: throw StoryParseException("координата X в @choicepos должна быть числом от 0.0 до 1.0", n)
+                                val y = m.groupValues[2].toFloatOrNull()?.takeIf { it.isFinite() }
+                                    ?: throw StoryParseException("координата Y в @choicepos должна быть числом от 0.0 до 1.0", n)
+                                if (x !in 0f..1f || y !in 0f..1f) {
+                                    throw StoryParseException("координаты @choicepos должны быть от 0.0 до 1.0", n)
+                                }
+                                pendingChoicePos = (if (x == 0f) 0f else x) to (if (y == 0f) 0f else y)
+                            }
+                            "@choice" -> {
+                                rejectKey(key, n)
+                                val pos = pendingChoicePos
+                                pendingChoicePos = null
+                                choiceX = pos?.first ?: Node.Choice.DEFAULT_POS
+                                choiceY = pos?.second ?: Node.Choice.DEFAULT_POS
+                                options = mutableListOf()
+                                choiceLine = n
+                            }
+                            "@explore" -> { rejectKey(key, n); pendingChoicePos = null; explore = ExploreBuilder(n) }
                             "@use", "@fail" -> throw StoryParseException("$cmd допустим только внутри блока @explore", n)
-                            "@goto" -> { rejectKey(key, n); scene.add(Node.Goto(id(arg, n, "сцены"))) }
+                            "@goto" -> { rejectKey(key, n); pendingChoicePos = null; scene.add(Node.Goto(id(arg, n, "сцены"))) }
                             "@set" -> { rejectKey(key, n); scene.add(Node.SetFlag(id(arg, n, "флага"))) }
-                            "@end" -> { rejectKey(key, n); scene.add(Node.End) }
+                            "@end" -> { rejectKey(key, n); pendingChoicePos = null; scene.add(Node.End) }
                             "@cast" -> {
                                 rejectKey(key, n)
                                 scene.add(

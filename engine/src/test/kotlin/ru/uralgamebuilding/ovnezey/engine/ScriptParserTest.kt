@@ -125,4 +125,108 @@ class ScriptParserTest {
     fun emptySourceIsRejected() {
         assertTrue(parseError("").message!!.contains("start"))
     }
+
+    @Test
+    fun parsesChoicePosAndDefaultsToCenter() {
+        val story = ScriptParser.parse(
+            """
+            @scene start
+            @choicepos:0.25:0.75
+            @choice
+            * Вариант 1 -> next
+            @scene next
+            @choice
+            * Без позиции -> end_scene
+            @scene end_scene
+            @end
+            """.trimIndent(),
+        )
+        val first = story.scenes.getValue("start").single() as Node.Choice
+        assertEquals(0.25f, first.x)
+        assertEquals(0.75f, first.y)
+
+        val second = story.scenes.getValue("next").single() as Node.Choice
+        assertEquals(0.5f, second.x)
+        assertEquals(0.5f, second.y)
+    }
+
+    @Test
+    fun choicePosAppliesOnlyToNextChoiceAndDoesNotLeakAcrossChoicesOrScenes() {
+        val story = ScriptParser.parse(
+            """
+            @scene start
+            @choicepos:0.10:0.90
+            @choice
+            * Первый -> a
+            @scene a
+            > Текст
+            @choice
+            * Второй -> b
+            @scene b
+            @choicepos:0.80:0.20
+            @goto c
+            @scene c
+            @choice
+            * Третий -> done
+            @scene done
+            @end
+            """.trimIndent(),
+        )
+        val first = story.scenes.getValue("start").single() as Node.Choice
+        assertEquals(0.10f, first.x)
+        assertEquals(0.90f, first.y)
+
+        val second = story.scenes.getValue("a")[1] as Node.Choice
+        assertEquals(0.5f, second.x)
+        assertEquals(0.5f, second.y)
+
+        val third = story.scenes.getValue("c").single() as Node.Choice
+        assertEquals(0.5f, third.x)
+        assertEquals(0.5f, third.y)
+    }
+
+    @Test
+    fun choicePosDoesNotLeakBetweenMultipleChoicesInSameScene() {
+        val story = ScriptParser.parse(
+            """
+            @scene start
+            @choicepos:0.0:1.0
+            @choice
+            * Первый -> done
+            > После первого выбора
+            @choice
+            * Второй -> done
+            @scene done
+            @end
+            """.trimIndent(),
+        )
+        val nodes = story.scenes.getValue("start")
+        val first = nodes[0] as Node.Choice
+        val second = nodes[2] as Node.Choice
+        assertEquals(0.0f, first.x)
+        assertEquals(1.0f, first.y)
+        assertEquals(0.5f, second.x)
+        assertEquals(0.5f, second.y)
+    }
+
+    @Test
+    fun rejectsInvalidChoicePosWithLineNumber() {
+        val bad = listOf(
+            "@scene start\n@choicepos\n@end" to 2,
+            "@scene start\n@choicepos 0.5 0.5\n@end" to 2,
+            "@scene start\n@choicepos:0.5\n@end" to 2,
+            "@scene start\n@choicepos:0.5:0.5:0.5\n@end" to 2,
+            "@scene start\n@choicepos:0.5:0.5 extra\n@end" to 2,
+            "@scene start\n@choicepos:abc:0.5\n@end" to 2,
+            "@scene start\n@choicepos:0.5:NaN\n@end" to 2,
+            "@scene start\n@choicepos:-0.01:0.5\n@end" to 2,
+            "@scene start\n@choicepos:0.5:1.01\n@end" to 2,
+            "@choicepos:0.5:0.5\n@scene start\n@end" to 1,
+            "@scene start\n[k.1] @choicepos:0.5:0.5\n@end" to 2,
+        )
+        for ((src, expectedLine) in bad) {
+            val e = parseError(src)
+            assertEquals(expectedLine, e.line, "Ожидалась ошибка в строке $expectedLine для:\n$src")
+        }
+    }
 }

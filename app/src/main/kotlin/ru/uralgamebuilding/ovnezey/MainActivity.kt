@@ -1,28 +1,34 @@
 package ru.uralgamebuilding.ovnezey
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import ru.uralgamebuilding.ovnezey.engine.GameState
 import ru.uralgamebuilding.ovnezey.engine.LoadResult
 import ru.uralgamebuilding.ovnezey.engine.MinigameKind
-import android.graphics.Bitmap
+import ru.uralgamebuilding.ovnezey.engine.Node
 import ru.uralgamebuilding.ovnezey.engine.RejectReason
 import ru.uralgamebuilding.ovnezey.engine.SaveSlots
 import ru.uralgamebuilding.ovnezey.engine.Side
 import ru.uralgamebuilding.ovnezey.engine.Step
-import android.view.ViewGroup
 import ru.uralgamebuilding.ovnezey.engine.StoryRunner
 import ru.uralgamebuilding.ovnezey.engine.UseResult
 import java.io.IOException
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Игровой экран: иллюстрация локации, рассказчик и диалоги, персонажи слева и справа, выбор кнопками,
@@ -31,11 +37,12 @@ import java.util.Locale
  */
 class MainActivity : BaseActivity() {
     private var runner: StoryRunner? = null
+    private lateinit var root: FrameLayout
     private lateinit var scene: SceneView
     private lateinit var speakerView: TextView
     private lateinit var textView: TextView
     private lateinit var choicesView: LinearLayout
-    private lateinit var choicesScroll: View
+    private lateinit var choicesScroll: ScrollView
     private lateinit var portraitLeft: ImageView
     private lateinit var portraitRight: ImageView
     private lateinit var menuButton: Button
@@ -49,6 +56,9 @@ class MainActivity : BaseActivity() {
     /** Предмет, выбранный в рюкзаке для применения на область. Не сохраняется: это состояние интерфейса. */
     private var selectedItem: String? = null
     private var shownLocation: String? = null
+    private var currentChoicePos: Pair<Float, Float>? = null
+    private var needsChoiceReposition = false
+    private var resetChoiceScrollPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,7 +77,7 @@ class MainActivity : BaseActivity() {
         PixelUi.styleText(this, speakerView, color = PixelUi.ACCENT)
         PixelUi.styleText(this, textView)
         val m = PixelUi.metrics(this)
-        val root = findViewById<FrameLayout>(R.id.root)
+        root = findViewById(R.id.root)
         effect = EffectView(this).apply { visibility = View.GONE }
         root.addView(effect, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         menuButton = PixelUi.button(this, getString(R.string.game_menu)) { showPauseMenu() }
@@ -81,6 +91,23 @@ class MainActivity : BaseActivity() {
             backpackButton,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START)
                 .apply { setMargins(m.pad, m.pad, m.pad, m.pad) },
+        )
+        val repositionListener = View.OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (l != ol || t != ot || r != or || b != ob) {
+                needsChoiceReposition = true
+            }
+        }
+        root.addOnLayoutChangeListener(repositionListener)
+        menuButton.addOnLayoutChangeListener(repositionListener)
+        backpackButton.addOnLayoutChangeListener(repositionListener)
+        root.viewTreeObserver.addOnPreDrawListener(
+            ViewTreeObserver.OnPreDrawListener {
+                if (needsChoiceReposition && currentChoicePos != null) {
+                    needsChoiceReposition = false
+                    if (positionChoices()) return@OnPreDrawListener false
+                }
+                true
+            },
         )
         root.setOnClickListener { onTap() }
         scene.onSpotTap = { id -> onHotspot(id) }
@@ -180,6 +207,8 @@ class MainActivity : BaseActivity() {
         if (selectedItem != null && r.inventoryItems.none { it.id == selectedItem }) selectedItem = null
         backpackButton.visibility = if (r.inventoryItems.isEmpty()) View.GONE else View.VISIBLE
 
+        currentChoicePos = null
+        needsChoiceReposition = false
         choicesView.removeAllViews()
         choicesView.visibility = View.GONE
         choicesScroll.visibility = View.GONE
@@ -291,8 +320,9 @@ class MainActivity : BaseActivity() {
         speakerView.text = ""
         textView.text = ""
         choicesView.visibility = View.VISIBLE
-        choicesScroll.visibility = View.VISIBLE
         step.options.forEachIndexed { index, option ->
+            val lp = PixelUi.matchWidth(this)
+            if (index == step.options.lastIndex) lp.bottomMargin = 0
             choicesView.addView(
                 PixelUi.button(this, option.text) {
                     val r = runner ?: return@button
@@ -300,9 +330,13 @@ class MainActivity : BaseActivity() {
                     r.choose(index)
                     afterChange(before)
                 },
-                PixelUi.matchWidth(this),
+                lp,
             )
         }
+        currentChoicePos = step.x to step.y
+        resetChoiceScrollPending = true
+        needsChoiceReposition = false
+        positionChoices()
     }
 
     private fun showExplore(step: Step.Explore) {
@@ -316,7 +350,7 @@ class MainActivity : BaseActivity() {
         speakerView.text = ""
         textView.text = ""
         choicesView.visibility = View.VISIBLE
-        choicesScroll.visibility = View.VISIBLE
+        val lp = PixelUi.matchWidth(this).apply { bottomMargin = 0 }
         choicesView.addView(
             PixelUi.button(this, getString(R.string.restart)) {
                 try {
@@ -331,8 +365,90 @@ class MainActivity : BaseActivity() {
                 portraitRight.visibility = View.INVISIBLE
                 render()
             },
-            PixelUi.matchWidth(this),
+            lp,
         )
+        currentChoicePos = Node.Choice.DEFAULT_POS to Node.Choice.DEFAULT_POS
+        resetChoiceScrollPending = true
+        needsChoiceReposition = false
+        positionChoices()
+    }
+
+    private fun availableChoiceBounds(): ChoiceBounds {
+        val m = PixelUi.metrics(this)
+        val edgePad = max(m.pad, (24 * resources.displayMetrics.density).roundToInt())
+        var safeLeft = root.paddingLeft
+        var safeTop = root.paddingTop
+        var safeRight = root.paddingRight
+        var safeBottom = root.paddingBottom
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            root.rootWindowInsets?.displayCutout?.let { cutout ->
+                safeLeft = max(safeLeft, cutout.safeInsetLeft)
+                safeTop = max(safeTop, cutout.safeInsetTop)
+                safeRight = max(safeRight, cutout.safeInsetRight)
+                safeBottom = max(safeBottom, cutout.safeInsetBottom)
+            }
+        }
+        val menuBottom = if (menuButton.visibility == View.VISIBLE) menuButton.bottom else 0
+        val backpackBottom = if (backpackButton.visibility == View.VISIBLE) backpackButton.bottom else 0
+        val topButtonsBottom = max(menuBottom, backpackBottom)
+        val left = safeLeft + edgePad
+        val right = max(left, root.width - safeRight - edgePad)
+        val top = max(safeTop + edgePad, topButtonsBottom + m.pad)
+        val bottom = max(top, root.height - safeBottom - edgePad)
+        return ChoiceBounds(left, top, right, bottom)
+    }
+
+    /** Измеряет фактический размер блока кнопок и позиционирует [choicesScroll] по его центру. */
+    private fun positionChoices(): Boolean {
+        val pos = currentChoicePos ?: return false
+        if (root.width <= 0 || root.height <= 0 || menuButton.bottom <= 0) {
+            needsChoiceReposition = true
+            if (choicesScroll.visibility == View.VISIBLE) {
+                choicesScroll.visibility = View.INVISIBLE
+            }
+            return false
+        }
+        val bounds = availableChoiceBounds()
+        val availW = max(1, bounds.right - bounds.left)
+        choicesView.measure(
+            View.MeasureSpec.makeMeasureSpec(availW, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val placement = ChoiceLayout.computePlacement(
+            bounds = bounds,
+            groupWidth = choicesView.measuredWidth,
+            groupHeight = choicesView.measuredHeight,
+            normX = pos.first,
+            normY = pos.second,
+        )
+        val lp = (choicesScroll.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(placement.width, placement.height, Gravity.TOP or Gravity.START)
+        val changed = lp.width != placement.width ||
+            lp.height != placement.height ||
+            lp.gravity != (Gravity.TOP or Gravity.START) ||
+            lp.leftMargin != placement.left ||
+            lp.topMargin != placement.top ||
+            lp.rightMargin != 0 ||
+            lp.bottomMargin != 0
+        if (changed) {
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.width = placement.width
+            lp.height = placement.height
+            lp.leftMargin = placement.left
+            lp.topMargin = placement.top
+            lp.rightMargin = 0
+            lp.bottomMargin = 0
+            choicesScroll.layoutParams = lp
+        }
+        choicesScroll.isVerticalScrollBarEnabled = placement.needsScroll
+        val visChanged = choicesScroll.visibility != View.VISIBLE
+        if (visChanged) choicesScroll.visibility = View.VISIBLE
+        if (resetChoiceScrollPending) {
+            resetChoiceScrollPending = false
+            choicesScroll.scrollTo(0, 0)
+            choicesScroll.post { choicesScroll.scrollTo(0, 0) }
+        }
+        return changed || visChanged
     }
 
     /** Нажатие на область: переход в её сцену или применение выбранного предмета. */

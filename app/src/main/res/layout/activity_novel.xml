@@ -34,22 +34,17 @@
 
     <ScrollView
         android:id="@+id/choicesScroll"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_marginStart="24dp"
-        android:layout_marginEnd="24dp"
-        android:layout_marginTop="24dp"
-        android:layout_marginBottom="24dp"
-        android:fillViewport="true"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
         android:overScrollMode="never"
-        android:scrollbars="none"
+        android:scrollbars="vertical"
         android:visibility="gone">
 
         <LinearLayout
             android:id="@+id/choices"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center_vertical"
+            android:layout_gravity="top"
             android:orientation="vertical" />
     </ScrollView>
 
