@@ -8,13 +8,10 @@
 |---|---|
 | `engine/` | Чистый Kotlin без Android: формат сценария `.ovn`, парсер, исполнитель сюжета, состояние, сохранения, слоты, локализация, `TapMeter` и проверки. Покрыт тестами |
 | `app/` | Android-приложение: меню, игровой экран, слоты, настройки, эффекты и пиксельное оформление |
-| `app/src/main/assets/story/ovnezey_story_ru.ovn` | Основной сценарий (`@scenario ovnezey 3`) с ключами локализации `[ключ]` |
-| `app/src/main/assets/story/ovnezey_story_en.properties` | Внешняя таблица английского перевода в формате `ключ = текст` (частичная: персонажи, локации, предметы) |
-| `app/src/main/assets/story/ovnezey.ovn` | Устаревший сценарий демо (`@scenario ovnezey 2`), приложением не используется |
-| `engine/src/test/resources/demo.ovn` | Заглушка для тестов движка (не входит в приложение) |
 | `app/src/main/assets/fonts/` | Шрифт Press Start 2P (лицензия SIL OFL 1.1, файл `OFL-PressStart2P.txt`) |
 | `tools/` | Скрипты подготовки ассетов и генерации PNG-заглушек (`convert_assets.py`, `gen_placeholders.py`, `gen_char_sprites.py`, `gen_missing_locations.py`) |
-| `docs/` | Внутренняя проектная документация (`PROJECT_CONTEXT.md`, `GAME_DESIGN.md`, `STORY_BIBLE.md`, `TASKS.md`, `AUDIT_REPORT.md`) |
+
+Игровые ресурсы (`app/src/main/assets/locations/`, `portraits/`, `sprites/`) и файлы сюжета (`app/src/main/assets/story/`, включая основной сценарий `ovnezey_story_ru.ovn` и таблицы переводов `ovnezey_story_<код>.properties`) хранятся отдельно, не входят в публичный репозиторий и исключены через `.gitignore`.
 
 Зависимостей, кроме Kotlin (и `kotlin("test")` в тестах), нет. Android-модуль использует только платформенные классы.
 
@@ -28,6 +25,8 @@
 ```
 
 Версии: Gradle 8.9, AGP 8.7.3, Kotlin 2.0.21, compileSdk/targetSdk 35, minSdk 27 (Android 8.1).
+
+> Для запуска проверок контента сюжета (`StoryContentTest`) и полной сборки игры с ресурсами необходимо предварительно разместить файлы сюжета и ассетов в `app/src/main/assets/`.
 
 ## Формат сценария `.ovn`
 
@@ -166,8 +165,8 @@ use: consume               # consume: расходуется при успешн
 
 ## Статус проверки
 
-- По прогону `./gradlew :engine:test` на текущем состоянии рабочей копии: **161 тест — 155 пройдено, 6 падают** (подробности и список расхождений зафиксированы в `docs/AUDIT_REPORT.md`, раздел `D-11`).
-- Сборка `:app:assembleDebug` и проверка визуального поведения мини-игр/анимаций на реальном устройстве в текущем аудите не выполнялись.
+- Тесты движка запускаются командой `./gradlew :engine:test` (при наличии локально подключённых ресурсов сюжета в `app/src/main/assets/story/`).
+- Сборка `:app:assembleDebug` и проверка визуального поведения мини-игр/анимаций выполняются локально при наличии пакета ассетов.
 
 ## Секреты
 
