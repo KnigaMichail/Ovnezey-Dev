@@ -35,6 +35,7 @@ class MainActivity : BaseActivity() {
     private lateinit var speakerView: TextView
     private lateinit var textView: TextView
     private lateinit var choicesView: LinearLayout
+    private lateinit var choicesScroll: View
     private lateinit var portraitLeft: ImageView
     private lateinit var portraitRight: ImageView
     private lateinit var menuButton: Button
@@ -56,9 +57,12 @@ class MainActivity : BaseActivity() {
         speakerView = findViewById(R.id.speaker)
         textView = findViewById(R.id.text)
         choicesView = findViewById(R.id.choices)
+        choicesScroll = findViewById(R.id.choicesScroll)
         portraitLeft = findViewById(R.id.portraitLeft)
         portraitRight = findViewById(R.id.portraitRight)
         textPanel = findViewById(R.id.textPanel)
+        layoutPortraits()
+        textPanel.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom -> if (bottom - top != oldBottom - oldTop) layoutPortraits() }
 
         PixelUi.styleText(this, speakerView, color = PixelUi.ACCENT)
         PixelUi.styleText(this, textView)
@@ -162,7 +166,11 @@ class MainActivity : BaseActivity() {
 
     private fun render() {
         val r = runner ?: return
-        r.language = services.settings.language
+        val lang = services.settings.language
+        if (r.language != lang) {
+            r.language = lang
+            r.translations = services.loadTranslations(lang)
+        }
         val location = r.state.location
         if (location != shownLocation) {
             scene.setLocationImage(location?.let { AssetImages.location(this, it) })
@@ -174,9 +182,13 @@ class MainActivity : BaseActivity() {
 
         choicesView.removeAllViews()
         choicesView.visibility = View.GONE
+        choicesScroll.visibility = View.GONE
         scene.setSpots(emptyList())
         val step = r.step
         val effectStep = step is Step.Minigame || step is Step.Show
+        portraitLeft.visibility = View.INVISIBLE
+        portraitRight.visibility = View.INVISIBLE
+        scene.setCast(if (effectStep) emptyList() else r.state.cast)
         if (!effectStep) {
             effect.stop()
             effect.visibility = View.GONE
@@ -192,11 +204,7 @@ class MainActivity : BaseActivity() {
         }
         // Пустая панель текста не рисуется: иначе она закрывает нижнюю часть сцены и области осмотра.
         textPanel.visibility = if (effectStep || (speakerView.text.isEmpty() && textView.text.isEmpty())) View.GONE else View.VISIBLE
-        if (effectStep) {
-            portraitLeft.visibility = View.INVISIBLE
-            portraitRight.visibility = View.INVISIBLE
-            backpackButton.visibility = View.GONE
-        }
+        if (effectStep) backpackButton.visibility = View.GONE
     }
 
     /** Картинка текущей локации: фон для мини-игр и вставок. */
@@ -250,6 +258,9 @@ class MainActivity : BaseActivity() {
             Side.NONE -> null
         }
         val id = step.speakerId
+        // Виден только говорящий; в речи рассказчика и на других шагах портретов нет.
+        portraitLeft.visibility = View.INVISIBLE
+        portraitRight.visibility = View.INVISIBLE
         if (active != null && id != null) {
             val drawable = AssetImages.portrait(this, id)
             if (drawable != null) {
@@ -257,15 +268,30 @@ class MainActivity : BaseActivity() {
                 active.visibility = View.VISIBLE
             }
         }
-        // Говорящий виден полностью, второй персонаж приглушён; в речи рассказчика приглушены оба.
-        portraitLeft.alpha = if (active === portraitLeft) 1f else 0.5f
-        portraitRight.alpha = if (active === portraitRight) 1f else 0.5f
+    }
+
+    /** Размер и положение портретов: доля высоты экрана, над панелью текста. */
+    private fun layoutPortraits() {
+        val dm = resources.displayMetrics
+        val h = (dm.heightPixels * 0.30f).toInt()
+        val w = (h * 0.8f).toInt()
+        val side = (dm.widthPixels * 0.04f).toInt()
+        val bottom = if (textPanel.height > 0) textPanel.height else (dm.heightPixels * 0.2f).toInt()
+        for ((view, isLeft) in listOf(portraitLeft to true, portraitRight to false)) {
+            val lp = view.layoutParams as FrameLayout.LayoutParams
+            lp.width = w
+            lp.height = h
+            lp.bottomMargin = bottom
+            if (isLeft) lp.marginStart = side else lp.marginEnd = side
+            view.layoutParams = lp
+        }
     }
 
     private fun showChoices(step: Step.Choose) {
         speakerView.text = ""
         textView.text = ""
         choicesView.visibility = View.VISIBLE
+        choicesScroll.visibility = View.VISIBLE
         step.options.forEachIndexed { index, option ->
             choicesView.addView(
                 PixelUi.button(this, option.text) {
@@ -290,6 +316,7 @@ class MainActivity : BaseActivity() {
         speakerView.text = ""
         textView.text = ""
         choicesView.visibility = View.VISIBLE
+        choicesScroll.visibility = View.VISIBLE
         choicesView.addView(
             PixelUi.button(this, getString(R.string.restart)) {
                 try {

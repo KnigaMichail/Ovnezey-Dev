@@ -11,3 +11,10 @@ captures/
 *.keystore
 *.pepk
 keystore.properties
+# Внутренняя документация для ИИ
+/docs/
+# Игровые ресурсы
+/app/src/main/assets/locations/
+/app/src/main/assets/portraits/
+/app/src/main/assets/sprites/
+/app/src/main/assets/story/

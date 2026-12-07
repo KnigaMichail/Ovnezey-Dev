@@ -23,6 +23,8 @@ import kotlin.random.Random
  * sprite путь x y ширина                        # картинка по центру (вывеска, баннер)
  * standee путь x низ высота                     # персонаж в полный рост, низ по нижней границе
  * walker путь низ высота скорость фаза          # силуэт идёт поперёк сцены, появляется и исчезает
+ * floor y                                       # линия пола для персонажей из @cast (по умолчанию 0.90)
+ * castheight h                                  # рост персонажей из @cast в долях высоты сцены (по умолчанию 0.50)
  * ```
  */
 sealed interface LocationFx {
@@ -38,6 +40,10 @@ sealed interface LocationFx {
     data class Standee(val path: String, val cx: Float, val bottom: Float, val height: Float) : LocationFx
 
     data class Walker(val path: String, val bottom: Float, val height: Float, val speed: Float, val phase: Float) : LocationFx
+
+    data class Floor(val y: Float) : LocationFx
+
+    data class CastHeight(val h: Float) : LocationFx
 
     companion object {
         fun load(context: Context, locationId: String): List<LocationFx> {
@@ -60,6 +66,8 @@ sealed interface LocationFx {
                     "smoke" -> Smoke(p[1].toFloat(), p[2].toFloat(), p[3].toFloat(), Color.parseColor("#" + p[4]), p.getOrNull(5)?.toFloat() ?: 0.1f)
                     "sprite" -> Sprite(p[1], p[2].toFloat(), p[3].toFloat(), p[4].toFloat())
                     "standee" -> Standee(p[1], p[2].toFloat(), p[3].toFloat(), p[4].toFloat())
+                    "floor" -> Floor(p[1].toFloat())
+                    "castheight" -> CastHeight(p[1].toFloat())
                     "walker" -> Walker(p[1], p[2].toFloat(), p[3].toFloat(), p[4].toFloat(), p.getOrNull(5)?.toFloat() ?: 0f)
                     else -> null
                 }
@@ -91,6 +99,28 @@ class LocationFxPainter(private val context: Context) {
             is LocationFx.Sprite -> drawSign(canvas, e, index, scene, w, h, timeMs, alpha)
             is LocationFx.Standee -> drawStandee(canvas, e, scene, w, h, alpha)
             is LocationFx.Walker -> drawWalker(canvas, e, index, scene, w, h, timeMs, alpha)
+            is LocationFx.Floor, is LocationFx.CastHeight -> {}
+        }
+    }
+
+    /** Персонажи в полный рост из `@cast`: спрайты `sprites/chars/<id>.png`, пол и рост берутся из `.fx` локации. */
+    fun drawCast(canvas: Canvas, cast: List<ru.uralgamebuilding.ovnezey.engine.CastMember>, fx: List<LocationFx>, scene: Rect) {
+        if (cast.isEmpty()) return
+        val floor = fx.filterIsInstance<LocationFx.Floor>().firstOrNull()?.y ?: 0.90f
+        val height = fx.filterIsInstance<LocationFx.CastHeight>().firstOrNull()?.h ?: 0.50f
+        val w = scene.width().toFloat()
+        val h = scene.height().toFloat()
+        for (m in cast) {
+            val b = bmp("chars/${m.id}") ?: continue
+            val baseHeight = height * (HEIGHT_FACTOR[m.id] ?: 1f)
+            val hpx = baseHeight * m.scale * h
+            val wpx = hpx * b.width / b.height
+            val cx = scene.left + m.x * w
+            val bottom = scene.top + (m.bottom ?: floor) * h
+            canvas.save()
+            if (m.flip) canvas.scale(-1f, 1f, cx, bottom)
+            canvas.drawBitmap(b, null, RectF(cx - wpx / 2, bottom - hpx, cx + wpx / 2, bottom), spritePaint)
+            canvas.restore()
         }
     }
 
@@ -196,5 +226,8 @@ class LocationFxPainter(private val context: Context) {
     private companion object {
         const val FRAME_FILL = 0.77f
         const val BLADE_SCALE = 0.78f
+
+        /** Рост относительно остальных персонажей: ЭЛЛИС это небольшой робот. */
+        val HEIGHT_FACTOR = mapOf("ellis" to 0.5f)
     }
 }

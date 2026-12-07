@@ -52,7 +52,15 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     }
 
     private var fx: List<LocationFx> = emptyList()
+    private var cast: List<ru.uralgamebuilding.ovnezey.engine.CastMember> = emptyList()
     private val fxPainter = LocationFxPainter(context)
+
+    /** Персонажи в полный рост поверх картинки локации. */
+    fun setCast(list: List<ru.uralgamebuilding.ovnezey.engine.CastMember>) {
+        if (cast == list) return
+        cast = list
+        invalidate()
+    }
 
     /** Анимации поверх картинки локации; пустой список выключает анимацию. */
     fun setEffects(list: List<LocationFx>) {
@@ -90,6 +98,7 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
                 fxPainter.draw(canvas, fx, sceneRect, android.os.SystemClock.uptimeMillis())
                 postInvalidateOnAnimation()
             }
+            fxPainter.drawCast(canvas, cast, fx, sceneRect)
         } else {
             fillPaint.color = PLACEHOLDER
             canvas.drawRect(sceneRect, fillPaint)

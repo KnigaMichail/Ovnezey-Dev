@@ -69,11 +69,16 @@ class SaveSlots(private val store: SaveStore, private val clock: () -> Long = { 
     fun manualSummaries(): List<SlotSummary> = (1..MANUAL_SLOTS).map { summary(manualKey(it)) }
 
     /** Загружает запись. Повреждённая или несовместимая запись не удаляется и не заменяется. */
-    fun load(key: String, story: Story, language: Language = Language.DEFAULT): LoadResult {
+    fun load(
+        key: String,
+        story: Story,
+        language: Language = Language.DEFAULT,
+        translations: Map<String, String> = emptyMap(),
+    ): LoadResult {
         requireValidKey(key)
         val text = store.read(key) ?: return LoadResult.Empty
         return when (val result = SaveFormat.decode(text)) {
-            is DecodeResult.Ok -> StoryRunner.restore(story, result.data, result.migratedFromVersion != null, language)
+            is DecodeResult.Ok -> StoryRunner.restore(story, result.data, result.migratedFromVersion != null, language, translations)
             is DecodeResult.Invalid ->
                 if (result.reason == InvalidReason.EMPTY) LoadResult.Empty else LoadResult.Unreadable(result.reason, result.detail)
         }

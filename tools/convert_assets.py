@@ -188,8 +188,22 @@ NPC = [f"{CH}Люди_Неписи/NPC({i}).png" for i in range(1, 10)]
 for i, rel in enumerate(NPC, 1):
     im = Image.open(src(rel)).convert("RGBA")
     save_scaled(im.crop(solid_bbox(im, 40)), out("sprites", "chars", f"npc{i}.png"), height=420)
-courier = Image.open(src(CH + "Курьер/КурьерЭ1.png")).convert("RGBA")
-save_scaled(courier.crop(solid_bbox(courier, 40)), out("sprites", "chars", "courier.png"), height=600)
+# персонажи в полный рост для сцен (`@cast`): идентификатор -> файл; thug2 это второй подручный
+FULL = {
+    "charlie": CH + "Чарли/524.png",
+    "sam": CH + "Сэм/Designer (13).png",
+    "ellis": CH + "Эллис/жлис2.png",
+    "scientist": CH + "Ученый/Designer (1).png",
+    "courier": CH + "Курьер/КурьерЭ1.png",
+    "creditor1": CH + "Сын Кредитора/Сын_Кредитора(1).png",
+    "thug": CH + "Подручный/Подручный1.png",
+    "thug2": CH + "Подручный/Подручный2.png",
+    "worker": CH + "Рабочий/рабочий1/рабочий1(1).png",
+    "technician": CH + "Техник/Техник1.png",
+}
+for cid, rel in FULL.items():
+    im = Image.open(src(rel)).convert("RGBA")
+    save_scaled(im.crop(solid_bbox(im, 40)), out("sprites", "chars", cid + ".png"), height=640)
 
 # бюсты для диалогов: идентификатор персонажа -> (файл, доля высоты фигуры сверху)
 BUSTS = {

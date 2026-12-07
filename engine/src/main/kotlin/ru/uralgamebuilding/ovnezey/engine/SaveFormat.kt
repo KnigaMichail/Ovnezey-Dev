@@ -40,6 +40,24 @@ object SaveFormat {
             append("flags=${s.flags.sorted().joinToString(",")}\n")
             append("params=${s.params.toSortedMap().entries.joinToString(",") { "${it.key}:${it.value}" }}\n")
             append("inventory=${s.inventory.sorted().joinToString(",")}\n")
+            append("cast=${s.cast.joinToString(",") {
+                buildString {
+                    append(it.id)
+                    append(":")
+                    append(it.x)
+                    it.bottom?.let { bottom ->
+                        append(":")
+                        append(bottom)
+                    }
+                    if (it.scale != 1.0f) {
+                        if (it.bottom == null) append(":_") // placeholder
+                        append(":")
+                        append(it.scale)
+                    }
+                    if (it.flip) append(":f")
+                }
+            }}\n")
+            if (s.rareDed != null) append("rare_ded=${if (s.rareDed) 1 else 0}\n")
         }
         return body + "crc32=${crc(body)}\n"
     }
@@ -85,9 +103,16 @@ object SaveFormat {
             val flags = parseIds(fields["flags"]) ?: return corrupted("flags")
             val inventory = parseIds(fields["inventory"]) ?: return corrupted("inventory")
             val params = parseParams(fields["params"]) ?: return corrupted("params")
+            val cast = parseCast(fields["cast"]) ?: return corrupted("cast")
+            val rareDed = when (fields["rare_ded"]) {
+                null -> null
+                "1" -> true
+                "0" -> false
+                else -> return corrupted("rare_ded")
+            }
             DecodeResult.Ok(
                 SaveData(
-                    GameState(scene, index, flags, params, inventory, location.ifEmpty { null }),
+                    GameState(scene, index, flags, params, inventory, location.ifEmpty { null }, cast, rareDed),
                     scenario,
                     scenarioVersion,
                     saved,
@@ -102,6 +127,51 @@ object SaveFormat {
         if (text.isNullOrEmpty()) return emptySet()
         val parts = text.split(",")
         return if (parts.all { ID.matches(it) }) parts.toSet() else null
+    }
+
+    private fun parseCast(text: String?): List<CastMember>? {
+        if (text.isNullOrEmpty()) return emptyList()
+        return text.split(",").map { token ->
+            val p = token.split(":")
+            if (p.size !in 2..5 || !ID.matches(p[0])) return null
+
+            val x = p[1].toFloatOrNull()?.takeIf { it in 0f..1f } ?: return null
+            val hasFlip = p.last() == "f"
+            if (hasFlip && p.size == 2) return null
+
+            var bottom: Float? = null
+            var scale = 1.0f
+
+            when {
+                p.size == 2 -> {} // id:x
+                p.size == 3 && hasFlip -> {} // id:x:f
+                p.size == 3 -> { // id:x:bottom
+                    bottom = p[2].toFloatOrNull()?.takeIf { it in 0f..1f } ?: return null
+                }
+                p.size == 4 && hasFlip -> { // id:x:bottom:f
+                    bottom = p[2].toFloatOrNull()?.takeIf { it in 0f..1f } ?: return null
+                }
+                p.size == 4 -> { // id:x:bottom:scale OR id:x:_:scale
+                    if (p[2] == "_") {
+                        bottom = null
+                    } else {
+                        bottom = p[2].toFloatOrNull()?.takeIf { it in 0f..1f } ?: return null
+                    }
+                    scale = p[3].toFloatOrNull()?.takeIf { it > 0f } ?: return null
+                }
+                p.size == 5 && hasFlip -> { // id:x:bottom:scale:f OR id:x:_:scale:f
+                    if (p[2] == "_") {
+                        bottom = null
+                    } else {
+                        bottom = p[2].toFloatOrNull()?.takeIf { it in 0f..1f } ?: return null
+                    }
+                    scale = p[3].toFloatOrNull()?.takeIf { it > 0f } ?: return null
+                }
+                else -> return null
+            }
+
+            CastMember(p[0], x, hasFlip, bottom, scale)
+        }
     }
 
     private fun parseParams(text: String?): Map<String, Int>? {

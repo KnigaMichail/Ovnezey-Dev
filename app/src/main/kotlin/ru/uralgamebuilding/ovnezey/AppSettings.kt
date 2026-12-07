@@ -34,6 +34,11 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_DEBUG_HOTSPOTS, false)
         set(value) { prefs.edit().putBoolean(KEY_DEBUG_HOTSPOTS, value).apply() }
 
+    /** Размер текста: 0 мелкий, 1 обычный, 2 крупный, 3 очень крупный. Умножается на системный размер шрифта. */
+    var textSizeStep: Int
+        get() = prefs.getInt(KEY_TEXT_SIZE, 1).coerceIn(0, 3)
+        set(value) { prefs.edit().putInt(KEY_TEXT_SIZE, value.coerceIn(0, 3)).apply() }
+
     /** Упрощённые мини-игры: меньше тапов и больше времени. */
     var easyMinigames: Boolean
         get() = prefs.getBoolean(KEY_EASY_MINIGAMES, false)
@@ -41,6 +46,7 @@ class AppSettings(context: Context) {
 
     private companion object {
         const val KEY_EASY_MINIGAMES = "easy_minigames"
+        const val KEY_TEXT_SIZE = "text_size"
         const val KEY_LANGUAGE = "language"
         const val KEY_DEBUG_HOTSPOTS = "debug_hotspots"
     }

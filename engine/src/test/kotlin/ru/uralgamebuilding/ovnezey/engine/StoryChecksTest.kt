@@ -55,6 +55,37 @@ class StoryChecksTest {
     }
 
     @Test
+    fun checksExternalTranslationsByKey() {
+        val story = ScriptParser.parse(
+            """
+            [char.a] @character a Имя
+            @scene start
+            [s.1] > Первая
+            [s.2] > Вторая {num}
+            @end
+            """.trimIndent(),
+        )
+        val external = Translations.parse(
+            """
+            # comment
+            char.a = Name
+            s.1 = First
+            """.trimIndent(),
+        )
+        assertEquals(listOf("s.2"), StoryChecks.missingTranslations(story, Language("de"), external))
+        assertEquals(emptyList(), StoryChecks.unresolvedPlaceholders(story, external))
+    }
+
+    @Test
+    fun detectsUnresolvedPlaceholders() {
+        val story = ScriptParser.parse("@scene start\n[s.1] > Номер {num} и {unknown}\n@end")
+        val bad = StoryChecks.unresolvedPlaceholders(story, mapOf("s.1" to "Bad {name}"))
+        assertEquals(2, bad.size)
+        assertTrue(bad.any { it.contains("{unknown}") })
+        assertTrue(bad.any { it.contains("{name}") })
+    }
+
+    @Test
     fun bundledDemoStoryIsValidAndFullyTranslated() {
         val file = listOf("src/test/resources/demo.ovn", "engine/src/test/resources/demo.ovn")
             .map { File(it) }.firstOrNull { it.isFile }

@@ -55,4 +55,9 @@
     <string name="on">On</string>
     <string name="off">Off</string>
     <string name="settings_easy_minigames">Easy minigames</string>
+    <string name="settings_text_size">Text size</string>
+    <string name="text_size_small">Small</string>
+    <string name="text_size_normal">Normal</string>
+    <string name="text_size_large">Large</string>
+    <string name="text_size_huge">Very large</string>
 </resources>

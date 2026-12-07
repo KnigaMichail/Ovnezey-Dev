@@ -30,7 +30,7 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     /** `true` успех, `false` провал. Для вставок всегда `true` (игрок нажал, чтобы продолжить). */
     var onFinished: ((Boolean) -> Unit)? = null
 
-    private enum class Mode { NONE, WAKE, BADGE, CRATE, FIGHT, WIRES, CITY, TERMINAL, DOOR }
+    private enum class Mode { NONE, WAKE, BADGE, CRATE, FIGHT, WIRES, CITY, TERMINAL, DOOR, STUB }
 
     private var mode = Mode.NONE
     private var active = false
@@ -50,6 +50,12 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     private var doneMs = 0L
     private var shake = 0f
     private var failed = false
+
+    // badge drag state
+    private var badgeDragActive = false
+    private var badgeDragX = 160f
+    private var badgeDragY = 150f
+    private var badgeSnapped = false
 
     private class Wire(val color: Int, var leftY: Float, var rightY: Float) { var connected = false }
     private var wires: List<Wire> = emptyList()
@@ -101,6 +107,12 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
             MinigameKind.CRATE -> Mode.CRATE
             MinigameKind.FIGHT -> Mode.FIGHT
             MinigameKind.WIRES -> Mode.WIRES.also { buildWires(count) }
+            MinigameKind.SURVIVE,
+            MinigameKind.DRINKS,
+            MinigameKind.HIDE,
+            MinigameKind.HACK,
+            MinigameKind.STEALTH,
+            MinigameKind.LIFT -> Mode.STUB
         }
         begin()
     }
@@ -120,6 +132,7 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     private fun reset() {
         shownOpen = 0f; taps = 0; tapMs = 0L; doneMs = 0L; shake = 0f; failed = false
         dragWire = -1; wires = emptyList(); finished = false; hits.clear()
+        badgeDragActive = false; badgeDragX = 160f; badgeDragY = 150f; badgeSnapped = false
     }
 
     private fun begin() {
@@ -222,6 +235,7 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
             Mode.CITY -> drawCity(t)
             Mode.TERMINAL -> drawTerminal(t)
             Mode.DOOR -> drawDoor(t)
+            Mode.STUB -> drawStub(t)
             Mode.NONE -> {}
         }
         if (active) postInvalidateOnAnimation()
@@ -266,27 +280,35 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         }
     }
 
-    // ---- Пропуск: терминал и карточка из спрайтов
+    // ---- Пропуск: игрок тянет карточку пальцем к терминалу
     private fun drawBadge(t: Long) {
         backdropDim(150)
-        val ok = tapMs != 0L && SystemClock.uptimeMillis() - tapMs > 480
+        // Терминал в центре верхней части
+        val ok = badgeSnapped && SystemClock.uptimeMillis() - tapMs > 500
         val term = sprite(if (ok) "badge_ok" else "badge_idle")
         val termH = 132f
         val termW = if (term != null) termH * term.width / term.height else 80f
-        val ty = 28f
-        picture(term, 160f - termW / 2, ty, termW, termH)
-        val slotY = ty + termH * 0.56f
+        val termX = 160f - termW / 2
+        val termY = 20f
+        picture(term, termX, termY, termW, termH)
+        // Слот приложения (цель): середина нижней трети терминала
+        val slotCx = 160f
+        val slotCy = termY + termH * 0.60f
+        // Карточка: следует за пальцем, пока не снэппится к слоту
         val card = sprite("badge_card")
         val cardH = 40f
         val cardW = if (card != null) cardH * card.width / card.height else 27f
-        val k = if (tapMs == 0L) 0f else ((SystemClock.uptimeMillis() - tapMs) / 450f).coerceIn(0f, 1f)
-        val ease = k * k * (3f - 2f * k)
-        val bob = if (tapMs == 0L) sin(t / 300.0).toFloat() * 2f else 0f
-        val cx = 62f + (160f - 62f) * ease
-        val cy = 150f + bob + (slotY - 150f) * ease
-        if (!ok) picture(card, cx - cardW / 2, cy - cardH / 2, cardW, cardH)
-        text(label, 12f, 1, PixelUi.ACCENT)
-        if (ok && SystemClock.uptimeMillis() - tapMs > 1100) end(true)
+        val bob = if (!badgeDragActive && !badgeSnapped) sin(t / 320.0).toFloat() * 2f else 0f
+        val cardCx = if (badgeSnapped) slotCx else badgeDragX
+        val cardCy = if (badgeSnapped) slotCy else badgeDragY + bob
+        if (!ok) picture(card, cardCx - cardW / 2, cardCy - cardH / 2, cardW, cardH)
+        // Подсказка-стрелка пока карточка не тронута
+        if (!badgeDragActive && !badgeSnapped && t > 800 && (t / 500) % 2 == 0L) {
+            box(badgeDragX - 1f, badgeDragY - 24f, 2f, 18f, PixelUi.ACCENT)
+            box(badgeDragX - 4f, badgeDragY - 10f, 8f, 2f, PixelUi.ACCENT)
+        }
+        text(label, 10f, 1, PixelUi.ACCENT)
+        if (ok) end(true)
     }
 
     // ---- Контейнер: закрытый и открытый спрайты, трещины и ооз кодом
@@ -339,6 +361,23 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         val bd = backdrop
         if (bd != null) c.drawBitmap(bd, null, Rect(fx(0f).toInt(), fy(0f).toInt(), fx(320f).toInt(), fy(180f).toInt()), bitmapPaint) else box(0f, 0f, 320f, 180f, 0xFF16141A.toInt())
         c.restore()
+        // Сын кредитора и подручный: наступают с ростом опасности, отступают под ударами игрока.
+        val progressNow = (taps.toFloat() / count).coerceIn(0f, 1f)
+        val enemyH = 132f
+        val jitter = shake * 3f
+        for ((name, baseX, mirror) in listOf(Triple("chars/creditor1", 104f, true), Triple("chars/thug", 216f, false))) {
+            val img = sprite(name) ?: continue
+            val w = enemyH * img.width / img.height
+            val dir = if (mirror) -1f else 1f
+            val x = baseX - dir * (danger * 16f) + dir * (progressNow * 34f) + sin(t / 70.0 + baseX).toFloat() * jitter
+            val y = 178f - enemyH + sin(t / 130.0 + baseX).toFloat() * 1.5f + jitter
+            val c2 = canvasRef ?: continue
+            c2.save()
+            if (mirror) c2.scale(-1f, 1f, fx(x), fy(y))
+            val left = if (mirror) x - w / 2 else x - w / 2
+            picture(img, left, y, w, enemyH, (255 * (1f - 0.35f * progressNow)).toInt())
+            c2.restore()
+        }
         box(0f, 0f, 320f, 180f, Color.argb((120 * danger).toInt(), 150, 0, 0))
         val now = SystemClock.uptimeMillis()
         for (hit in hits) {
@@ -483,10 +522,11 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         when (mode) {
             Mode.WIRES -> handleWireTouch(event)
+            Mode.BADGE -> handleBadgeTouch(event)
             else -> if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 when (mode) {
                     Mode.WAKE -> meter.tap()
-                    Mode.BADGE -> if (tapMs == 0L) tapMs = now
+                    Mode.STUB -> end(true)
                     Mode.CRATE -> if (doneMs == 0L) {
                         taps++; shake = 1f
                         if (taps >= count) doneMs = now
@@ -525,5 +565,42 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> dragWire = -1
         }
+    }
+
+    /** Drag карточки к терминалу: DROP в радиусе слота защёлкивает и запускает анимацию успеха. */
+    private fun handleBadgeTouch(event: MotionEvent) {
+        if (badgeSnapped) return
+        val lx = logicalX(event.x)
+        val ly = logicalY(event.y)
+        val slotCx = 160f
+        val slotCy = 20f + 132f * 0.60f
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (abs(lx - badgeDragX) < 30f && abs(ly - badgeDragY) < 40f) badgeDragActive = true
+            }
+            MotionEvent.ACTION_MOVE -> if (badgeDragActive) {
+                badgeDragX = lx.coerceIn(16f, 304f)
+                badgeDragY = ly.coerceIn(16f, 164f)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (badgeDragActive) {
+                if (abs(lx - slotCx) < 26f && abs(ly - slotCy) < 22f) {
+                    badgeSnapped = true
+                    tapMs = SystemClock.uptimeMillis()
+                }
+                badgeDragActive = false
+            }
+        }
+    }
+
+    /** Заглушка новых мини-игр (drinks/survive/hide/hack/stealth/lift): карточка и кнопка продолжить. */
+    private fun drawStub(t: Long) {
+        backdropDim(160)
+        box(60f, 58f, 200f, 64f, 0xFF2A2D38.toInt())
+        box(62f, 60f, 196f, 60f, 0xFF1C1E26.toInt())
+        text(label, 90f, 1, PixelUi.ACCENT, maxW = 188f)
+        val pressed = (t / 300) % 2 == 0L
+        box(110f, 116f, 100f, 24f, if (pressed) PixelUi.BUTTON_PRESSED else PixelUi.BUTTON)
+        text("ГОТОВО", 128f, 1, PixelUi.TEXT, maxW = 96f)
+        if (t > 600) hint(t)
     }
 }

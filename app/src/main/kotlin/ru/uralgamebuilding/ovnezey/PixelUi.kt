@@ -15,6 +15,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+import android.os.SystemClock
 
 class DialogAction(val label: String, val run: () -> Unit)
 
@@ -32,6 +34,9 @@ object PixelUi {
     val BUTTON_PRESSED = 0xFF2A2A44.toInt()
     private val SCRIM = 0xB0000000.toInt()
 
+    /** Базовые размеры текста в sp для ступеней настройки: мелкий, обычный, крупный, очень крупный. */
+    private val TEXT_SP = floatArrayOf(11f, 14f, 17f, 21f)
+
     private var cachedTypeface: Typeface? = null
 
     class Metrics(val scale: Int, val textPx: Int, val pad: Int, val stroke: Int)
@@ -39,8 +44,11 @@ object PixelUi {
     fun metrics(context: Context): Metrics {
         val dm = context.resources.displayMetrics
         val scale = max(1, min(dm.widthPixels, dm.heightPixels) / 180)
+        // Размер текста следует за настройками устройства (плотность экрана и масштаб шрифта) и настройкой игры.
         // Шрифт нарисован на сетке 8x8: размер кратен 8, чтобы пиксели были ровными.
-        val textPx = max(8, (scale / 2) * 8)
+        val sp = TEXT_SP[Services.get(context).settings.textSizeStep]
+        val px = sp * dm.density * context.resources.configuration.fontScale
+        val textPx = max(8, (px / 8f).roundToInt() * 8)
         return Metrics(scale, textPx, textPx, max(2, scale / 2))
     }
 
@@ -86,9 +94,18 @@ object PixelUi {
                 addState(intArrayOf(), frame(BUTTON, BORDER, m.stroke))
             }
             styleText(context, this)
-            setOnClickListener { onClick() }
+            // Повторное нажатие сразу после первого игнорируется: иначе двойной тап открывает экран дважды.
+            var lastClick = 0L
+            setOnClickListener {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastClick < CLICK_GUARD_MS) return@setOnClickListener
+                lastClick = now
+                onClick()
+            }
         }
     }
+
+    private const val CLICK_GUARD_MS = 600L
 
     fun setEnabledLook(view: View, enabled: Boolean) {
         view.isEnabled = enabled
@@ -150,8 +167,24 @@ object PixelUi {
                 action.run()
             }, matchWidth(activity))
         }
+        val scroll = object : android.widget.ScrollView(activity) {
+            override fun onMeasure(wSpec: Int, hSpec: Int) {
+                val maxH = (resources.displayMetrics.heightPixels * 0.86f).toInt()
+                super.onMeasure(wSpec, View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST))
+            }
+        }.apply {
+            isFillViewport = true
+            addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
         val width = min((dm.widthPixels * 0.8f).toInt(), m.textPx * 36)
-        root.addView(panel, FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val marginY = m.pad * 2
+        root.addView(
+            scroll,
+            FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+                topMargin = marginY
+                bottomMargin = marginY
+            },
+        )
         activity.findViewById<ViewGroup>(android.R.id.content).addView(
             root,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),

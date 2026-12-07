@@ -46,15 +46,59 @@ class ScriptParserExtendedTest {
     @Test
     fun rejectsBadTranslations() {
         assertTrue(error("@scene start\n|en Text\n@end").message!!.contains("сразу под строкой"))
-        assertTrue(error("@scene start\n> A\n|de Text\n@end").message!!.contains("неподдерживаемый язык"))
         assertTrue(error("@scene start\n> A\n|ru Текст\n@end").message!!.contains("основной строке"))
         assertTrue(error("@scene start\n> A\n|en One\n|en Two\n@end").message!!.contains("уже задан"))
         assertEquals(3, error("@scene start\n> A\n|en\n@end").line)
+        val deStory = ScriptParser.parse("@scene start\n> A\n|de Text\n@end")
+        assertEquals(mapOf(Language("de") to "Text"), (deStory.scenes.getValue("start")[0] as Node.Say).translations)
     }
 
     @Test
     fun translationAfterNonTextCommandIsRejected() {
         assertTrue(error("@scene start\n> A\n@set x\n|en Late\n@end").message!!.contains("сразу под строкой"))
+    }
+
+    @Test
+    fun parsesLocalizationKeysAndChecksUniqueness() {
+        val story = ScriptParser.parse(
+            """
+            [char.c] @character c Имя
+            @item i
+            [item.i.name] name: Предмет
+            [item.i.desc] desc: Описание
+            @scene start
+            [loc.l] @location l Место
+            [s.001] c@left: Привет
+            [s.002] @minigame drinks 5 4 Налить
+            @if FLAG -> next
+            [s.003] @show city Глава
+            @choice
+            [s.004] * Выбор -> next
+            @scene next
+            @explore
+            [s.005] * h 0.1 0.1 0.2 0.2 Осмотр -> done ? FLAG
+            @scene done
+            @end
+            """.trimIndent(),
+        )
+        assertEquals("char.c", story.characters.getValue("c").name.key)
+        assertEquals("item.i.name", story.items.getValue("i").name.key)
+        assertEquals("item.i.desc", story.items.getValue("i").description.key)
+        assertEquals("loc.l", story.locations.getValue("l").key)
+        val nodes = story.scenes.getValue("start")
+        assertEquals("s.001", (nodes[1] as Node.Say).key)
+        val mg = nodes[2] as Node.Minigame
+        assertEquals("s.002", mg.key)
+        assertEquals(MinigameKind.DRINKS, mg.kind)
+        assertEquals(null, mg.okTarget)
+        assertEquals("s.003", (nodes[4] as Node.Show).key)
+        assertEquals("s.004", (nodes[5] as Node.Choice).options[0].key)
+        val hs = (story.scenes.getValue("next")[0] as Node.Explore).hotspots[0]
+        assertEquals("s.005", hs.key)
+        assertEquals(Condition.Flag("FLAG"), hs.condition)
+
+        assertTrue(error("@scene start\n[dup] > A\n[dup] > B\n@end").message!!.contains("повторяется"))
+        assertTrue(error("@scene start\n[bad] @set F\n@end").message!!.contains("переводимых строк"))
     }
 
     @Test

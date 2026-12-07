@@ -2,33 +2,107 @@ package ru.uralgamebuilding.ovnezey.engine
 
 /** Проверки сценария для тестов и сборки. */
 object StoryChecks {
-    /** Возвращает описания всех текстов, у которых нет перевода на [language]. Пустой список значит, что перевод полный. */
-    fun missingTranslations(story: Story, language: Language = Language.EN): List<String> {
+    private val ENGINE_FLAGS = setOf(StoryRunner.FLAG_RARE_DED, StoryRunner.FLAG_MIRROR_MET)
+    private val PLACEHOLDER = Regex("""\{[^}]*\}""")
+
+    /**
+     * Возвращает описания или ключи всех переводимых текстов, для которых нет перевода на [language]
+     * (в таблице [external] по `[key]` или во встроенных `|xx`). Пустой список значит, что перевод полный.
+     */
+    fun missingTranslations(
+        story: Story,
+        language: Language = Language.EN,
+        external: Map<String, String> = emptyMap(),
+    ): List<String> {
         require(language != Language.DEFAULT) { "основной язык не требует переводов" }
         val missing = ArrayList<String>()
+        fun hasTranslation(key: String?, inline: Map<Language, String>): Boolean =
+            (key != null && key in external) || (language in inline)
+
         for ((scene, nodes) in story.scenes) {
             nodes.forEachIndexed { index, node ->
                 when (node) {
-                    is Node.Say -> if (language !in node.translations) missing += "$scene#$index: ${node.text.take(40)}"
+                    is Node.Say -> if (!hasTranslation(node.key, node.translations)) {
+                        missing += node.key ?: "$scene#$index: ${node.text.take(40)}"
+                    }
                     is Node.Choice -> node.options.forEach {
-                        if (language !in it.translations) missing += "$scene#$index: вариант «${it.text.take(40)}»"
+                        if (!hasTranslation(it.key, it.translations)) {
+                            missing += it.key ?: "$scene#$index: вариант «${it.text.take(40)}»"
+                        }
                     }
                     is Node.Explore -> node.hotspots.forEach {
-                        if (language !in it.translations) missing += "$scene#$index: область «${it.label.take(40)}»"
+                        if (!hasTranslation(it.key, it.translations)) {
+                            missing += it.key ?: "$scene#$index: область «${it.label.take(40)}»"
+                        }
                     }
-                    is Node.Minigame -> if (language !in node.translations) missing += "$scene#$index: мини-игра «${node.label.take(40)}»"
-                    is Node.Show -> if (language !in node.translations) missing += "$scene#$index: вставка «${node.text.take(40)}»"
+                    is Node.Minigame -> if (!hasTranslation(node.key, node.translations)) {
+                        missing += node.key ?: "$scene#$index: мини-игра «${node.label.take(40)}»"
+                    }
+                    is Node.Show -> if (!hasTranslation(node.key, node.translations)) {
+                        missing += node.key ?: "$scene#$index: вставка «${node.text.take(40)}»"
+                    }
                     else -> {}
                 }
             }
         }
-        for ((id, c) in story.characters) if (language !in c.name.translations) missing += "персонаж $id"
-        for ((id, l) in story.locations) if (language !in l.translations) missing += "локация $id"
+        for ((id, c) in story.characters) {
+            if (!hasTranslation(c.name.key, c.name.translations)) missing += c.name.key ?: "персонаж $id"
+        }
+        for ((id, l) in story.locations) {
+            if (!hasTranslation(l.key, l.translations)) missing += l.key ?: "локация $id"
+        }
         for ((id, item) in story.items) {
-            if (language !in item.name.translations) missing += "предмет $id: название"
-            if (item.description.name.isNotEmpty() && language !in item.description.translations) missing += "предмет $id: описание"
+            if (!hasTranslation(item.name.key, item.name.translations)) missing += item.name.key ?: "предмет $id: название"
+            if (item.description.name.isNotEmpty() && !hasTranslation(item.description.key, item.description.translations)) {
+                missing += item.description.key ?: "предмет $id: описание"
+            }
         }
         return missing
+    }
+
+    /** Подстановки `{...}`, отличные от поддерживаемых движком (`{num}`), в текстах сценария и переводах. */
+    fun unresolvedPlaceholders(story: Story, external: Map<String, String> = emptyMap()): List<String> {
+        val bad = ArrayList<String>()
+        fun scan(where: String, text: String) {
+            PLACEHOLDER.findAll(text).forEach { m ->
+                if (m.value != "{num}") bad += "$where: ${m.value}"
+            }
+        }
+        for ((scene, nodes) in story.scenes) {
+            nodes.forEachIndexed { index, node ->
+                when (node) {
+                    is Node.Say -> {
+                        scan(node.key ?: "$scene#$index", node.text)
+                        node.translations.forEach { (l, t) -> scan("$scene#$index/${l.code}", t) }
+                    }
+                    is Node.Choice -> node.options.forEach {
+                        scan(it.key ?: "$scene#$index", it.text)
+                        it.translations.forEach { (l, t) -> scan("$scene#$index/${l.code}", t) }
+                    }
+                    is Node.Explore -> node.hotspots.forEach {
+                        scan(it.key ?: "$scene#$index", it.label)
+                        it.translations.forEach { (l, t) -> scan("$scene#$index/${l.code}", t) }
+                    }
+                    is Node.Minigame -> {
+                        scan(node.key ?: "$scene#$index", node.label)
+                        node.translations.forEach { (l, t) -> scan("$scene#$index/${l.code}", t) }
+                    }
+                    is Node.Show -> {
+                        scan(node.key ?: "$scene#$index", node.text)
+                        node.translations.forEach { (l, t) -> scan("$scene#$index/${l.code}", t) }
+                    }
+                    else -> {}
+                }
+            }
+        }
+        for ((id, c) in story.characters) scan(c.name.key ?: "char.$id", c.name.name)
+        for ((id, l) in story.locations) scan(l.key ?: "loc.$id", l.name)
+        for ((id, item) in story.items) {
+            scan(item.name.key ?: "item.$id.name", item.name.name)
+            scan(item.description.key ?: "item.$id.desc", item.description.name)
+        }
+        for ((k, v) in external) scan(k, v)
+        return bad
     }
 
     /** Идентификаторы предметов, которые используются в сценарии (выдача, изъятие, условия), но не объявлены через @item. */
@@ -85,7 +159,7 @@ object StoryChecks {
         return story.scenes.keys - seen
     }
 
-    /** Флаги, которые проверяются в условиях, но нигде не устанавливаются через @set: условие никогда не выполнится. */
+    /** Флаги, которые проверяются в условиях, но нигде не устанавливаются через @set (кроме флагов движка). */
     fun flagsNeverSet(story: Story): Set<String> {
         val set = HashSet<String>()
         val read = LinkedHashSet<String>()
@@ -107,7 +181,7 @@ object StoryChecks {
             }
             else -> {}
         }
-        return read - set
+        return read - set - ENGINE_FLAGS
     }
 
     /** Итог полного обхода всех достижимых состояний. */
@@ -115,18 +189,36 @@ object StoryChecks {
 
     /**
      * Обходит все состояния, достижимые из начала: каждая реплика, каждый вариант выбора, каждая область осмотра.
-     * Ошибки исполнителя (зацикливание, пустой выбор, неверная позиция) собираются в [WalkReport.errors].
+     * Чтобы цикл смертей с ростом `deaths` не уходил в бесконечность, в ветках с `deaths > 1` обход продолжается
+     * только для целевых состояний (включая ветки `RARE_DED` и `NUM_524`).
      */
-    fun walkAll(story: Story, language: Language = Language.DEFAULT, stateLimit: Int = 500_000): WalkReport {
+    fun walkAll(
+        story: Story,
+        language: Language = Language.DEFAULT,
+        stateLimit: Int = 500_000,
+        translations: Map<String, String> = emptyMap(),
+        maxLoopDeaths: Int = 1,
+    ): WalkReport {
         val seen = HashSet<GameState>()
         val stack = ArrayDeque<GameState>()
         val scenes = LinkedHashSet<String>()
         val errors = ArrayList<String>()
         scenes += Story.START // стартовая сцена только пересылает дальше, поэтому позиции в ней не бывает
         var ends = 0
-        fun push(s: GameState) { if (seen.size < stateLimit && seen.add(s)) stack.add(s) }
+        fun push(s: GameState) {
+            val d = s.param("deaths")
+            if (d > maxLoopDeaths) return
+            if (seen.size < stateLimit && seen.add(s)) stack.add(s)
+        }
         try {
-            push(StoryRunner(story, language = language).state)
+            push(StoryRunner(story, language = language, translations = translations, rareDedRoll = { false }).state)
+            if (StoryRunner.FLAG_RARE_DED in readFlags(story)) {
+                push(StoryRunner(story, language = language, translations = translations, rareDedRoll = { true }).state)
+            }
+            if (StoryRunner.FLAG_MIRROR_MET in readFlags(story)) {
+                // Двойник-курьер: бросок MIRROR_MET даёт стартовое состояние с флагом
+                push(StoryRunner(story, language = language, translations = translations, mirrorRoll = true).state)
+            }
         } catch (e: Exception) {
             return WalkReport(0, emptySet(), 0, listOf("старт: ${e.message}"))
         }
@@ -135,7 +227,7 @@ object StoryChecks {
             scenes += s.scene
             val actions: List<(StoryRunner) -> Unit>
             try {
-                actions = when (val step = StoryRunner(story, s, language).step) {
+                actions = when (val step = StoryRunner(story, s, language, translations).step) {
                     is Step.Say, is Step.Show -> listOf { r -> r.advance() }
                     is Step.Minigame -> listOf({ r: StoryRunner -> r.finishMinigame(true) }, { r: StoryRunner -> r.finishMinigame(false) })
                     is Step.Choose -> step.options.indices.map { i -> { r: StoryRunner -> r.choose(i) } }
@@ -148,7 +240,7 @@ object StoryChecks {
             }
             for (action in actions) {
                 try {
-                    val r = StoryRunner(story, s, language)
+                    val r = StoryRunner(story, s, language, translations)
                     action(r)
                     push(r.state)
                 } catch (e: Exception) {
@@ -157,6 +249,28 @@ object StoryChecks {
             }
         }
         return WalkReport(seen.size, scenes, ends, errors)
+    }
+
+    private fun readFlags(story: Story): Set<String> {
+        val read = HashSet<String>()
+        fun scan(c: Condition?) {
+            when (c) {
+                is Condition.Flag -> read += c.name
+                is Condition.All -> c.parts.forEach { scan(it) }
+                else -> {}
+            }
+        }
+        for (nodes in story.scenes.values) for (node in nodes) when (node) {
+            is Node.IfGoto -> read += node.flag
+            is Node.IfWhen -> scan(node.condition)
+            is Node.Choice -> node.options.forEach { o -> o.requiredFlag?.let { read += it }; scan(o.condition) }
+            is Node.Explore -> {
+                node.hotspots.forEach { scan(it.condition) }
+                node.uses.forEach { scan(it.condition) }
+            }
+            else -> {}
+        }
+        return read
     }
 
     /** Нижняя граница области осмотра (доля высоты экрана): ниже неё лежит панель текста и нажатие не пройдёт. */
@@ -178,12 +292,14 @@ object StoryChecks {
         story: Story,
         prefer: Set<String> = emptySet(),
         language: Language = Language.DEFAULT,
-        exploreExit: String = "done",
+        translations: Map<String, String> = emptyMap(),
+        exploreExit: String = "go_left",
         maxSteps: Int = 10_000,
         minigameSuccess: (Step.Minigame) -> Boolean = { true },
         stopAt: (StoryRunner) -> Boolean = { false },
+        rareDed: Boolean = false,
     ): StoryRunner {
-        val r = StoryRunner(story, language = language)
+        val r = StoryRunner(story, language = language, translations = translations, rareDedRoll = { rareDed })
         repeat(maxSteps) {
             if (stopAt(r)) return r
             when (val step = r.step) {
