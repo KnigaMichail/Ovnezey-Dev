@@ -1,7 +1,18 @@
 package ru.uralgamebuilding.ovnezey.engine
 
+import kotlin.random.Random
+
 /** Область на картинке для показа: название на текущем языке и прямоугольник в долях картинки. */
-data class HotspotView(val id: String, val label: String, val x: Float, val y: Float, val w: Float, val h: Float)
+data class HotspotView(
+    val id: String,
+    val label: String,
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float,
+    val key: String? = null,
+    val sparks: Int = 0,
+)
 
 /** Предмет в рюкзаке для показа: тексты на текущем языке. */
 data class ItemView(val id: String, val name: String, val description: String)
@@ -22,33 +33,62 @@ sealed interface UseResult {
 /** Что сейчас должно быть показано игроку. Тексты уже на языке [StoryRunner.language]. */
 sealed interface Step {
     /** [speaker] отображаемое имя, [speakerId] идентификатор из сценария (ключ портрета). */
-    data class Say(val speaker: String?, val side: Side, val text: String, val speakerId: String? = speaker) : Step
+    data class Say(
+        val speaker: String?,
+        val side: Side,
+        val text: String,
+        val speakerId: String? = speaker,
+        val key: String? = null,
+    ) : Step
 
     /** [options] только доступные при текущем состоянии; в [StoryRunner.choose] передаётся индекс в этом списке. */
-    data class Choose(val options: List<Option>) : Step
+    data class Choose(
+        val options: List<Option>,
+        val x: Float = Node.Choice.DEFAULT_POS,
+        val y: Float = Node.Choice.DEFAULT_POS,
+    ) : Step
 
     /** Осмотр локации: доступные сейчас области. */
     data class Explore(val hotspots: List<HotspotView>) : Step
 
     /** Мини-игра. Итог передаётся в [StoryRunner.finishMinigame]. */
-    data class Minigame(val kind: MinigameKind, val count: Int, val seconds: Int, val label: String) : Step
+    data class Minigame(
+        val kind: MinigameKind,
+        val count: Int,
+        val seconds: Int,
+        val label: String,
+        val key: String? = null,
+    ) : Step
 
     /** Экранная вставка, продолжается через [StoryRunner.advance]. */
-    data class Show(val kind: ShowKind, val text: String) : Step
+    data class Show(val kind: ShowKind, val text: String, val key: String? = null) : Step
 
     data object End : Step
 }
 
 /**
  * Исполнитель сюжета. Не зависит от Android и интерфейса: интерфейс читает [step],
- * вызывает [advance] или [choose] и сохраняет [state]. Язык можно менять в любой момент.
+ * вызывает [advance] или [choose] и сохраняет [state]. Язык и таблицу переводов можно менять в любой момент.
  */
 class StoryRunner(
     private val story: Story,
     initial: GameState? = null,
     var language: Language = Language.DEFAULT,
+    var translations: Map<String, String> = emptyMap(),
+    rareDedRoll: () -> Boolean = { Random.nextInt(RARE_DED_CHANCE) == 0 },
+    private val memoryEventRoll: () -> Int = { Random.nextInt(MEMORY_EVENT_ROLL_SIZE) },
 ) {
-    var state: GameState = initial ?: GameState(Story.START, 0)
+    var state: GameState = if (initial != null) {
+        initial
+    } else {
+        val rolled = if (story.usesFlag(FLAG_RARE_DED)) rareDedRoll() else null
+        GameState(
+            scene = Story.START,
+            index = 0,
+            flags = if (rolled == true) setOf(FLAG_RARE_DED) else emptySet(),
+            rareDed = rolled,
+        )
+    }
         private set
 
     init {
@@ -56,20 +96,47 @@ class StoryRunner(
         settle()
     }
 
+    private fun formatText(text: String): String =
+        if ("{num}" in text) text.replace("{num}", (BASE_NUMBER + state.param(PARAM_DEATHS)).toString()) else text
+
     val step: Step
         get() = when (val node = nodeAt(state)) {
             is Node.Say -> Step.Say(
-                speaker = node.speaker?.let { story.characters[it]?.name?.get(language) ?: it },
+                speaker = node.speaker?.let { story.characters[it]?.name?.get(language, translations) ?: it },
                 side = node.side,
-                text = node.translations.resolve(node.text, language),
+                text = formatText(node.translations.resolve(node.text, language, node.key, translations)),
                 speakerId = node.speaker,
+                key = node.key,
             )
-            is Node.Choice -> Step.Choose(visibleOptions(node).map { it.localized(language) })
+            is Node.Choice -> Step.Choose(
+                visibleOptions(node).map { it.localized(language, translations, ::formatText) },
+                node.x,
+                node.y,
+            )
             is Node.Explore -> Step.Explore(visibleHotspots(node).map {
-                HotspotView(it.id, it.translations.resolve(it.label, language), it.x, it.y, it.w, it.h)
+                HotspotView(
+                    it.id,
+                    formatText(it.translations.resolve(it.label, language, it.key, translations)),
+                    it.x,
+                    it.y,
+                    it.w,
+                    it.h,
+                    it.key,
+                    it.sparks,
+                )
             })
-            is Node.Minigame -> Step.Minigame(node.kind, node.count, node.seconds, node.translations.resolve(node.label, language))
-            is Node.Show -> Step.Show(node.kind, node.translations.resolve(node.text, language))
+            is Node.Minigame -> Step.Minigame(
+                node.kind,
+                node.count,
+                node.seconds,
+                formatText(node.translations.resolve(node.label, language, node.key, translations)),
+                node.key,
+            )
+            is Node.Show -> Step.Show(
+                node.kind,
+                formatText(node.translations.resolve(node.text, language, node.key, translations)),
+                node.key,
+            )
             Node.End -> Step.End
             else -> error("внутренняя ошибка: незавершённая команда $node")
         }
@@ -79,13 +146,18 @@ class StoryRunner(
         get() {
             val defined = story.items.values.filter { it.id in state.inventory }
             val undefined = (state.inventory - story.items.keys).sorted()
-            return defined.map { ItemView(it.id, it.name.get(language), it.description.get(language)) } +
-                undefined.map { ItemView(it, it, "") }
+            return defined.map {
+                ItemView(
+                    it.id,
+                    formatText(it.name.get(language, translations)),
+                    formatText(it.description.get(language, translations)),
+                )
+            } + undefined.map { ItemView(it, it, "") }
         }
 
     /** Название текущей локации на текущем языке или null, если локация не задана. */
     val locationTitle: String?
-        get() = story.locationTitle(state.location, language)
+        get() = story.locationTitle(state.location, language, translations)?.let(::formatText)
 
     /** Перейти к следующему узлу после реплики или экранной вставки. */
     fun advance() {
@@ -174,11 +246,21 @@ class StoryRunner(
 
     private fun visibleOptions(node: Node.Choice): List<Option> = node.options.filter { it.isVisible(state) }
 
+    private fun syncEngineFlags() {
+        val numIsDouble = BASE_NUMBER + state.param(PARAM_DEATHS) == DOUBLE_NUMBER
+        val shouldHaveRareDed = state.rareDed == true
+        var flags = state.flags
+        if (numIsDouble && FLAG_NUM_DOUBLE !in flags) flags = flags + FLAG_NUM_DOUBLE
+        if (shouldHaveRareDed && FLAG_RARE_DED !in flags) flags = flags + FLAG_RARE_DED
+        if (flags !== state.flags) state = state.copy(flags = flags)
+    }
+
     /** Выполняет команды без участия игрока, пока не дойдёт до реплики, выбора или конца. */
     private fun settle() {
         var guard = 0
         while (true) {
             if (++guard > MAX_AUTO_STEPS) error("зацикливание в сцене «${state.scene}»: слишком много автоматических переходов")
+            syncEngineFlags()
             when (val node = nodeAt(state)) {
                 is Node.Say, is Node.Show, is Node.Minigame, Node.End -> return
                 is Node.Choice -> {
@@ -190,7 +272,36 @@ class StoryRunner(
                     return
                 }
                 is Node.SetFlag -> state = next(flags = state.flags + node.flag)
-                is Node.Goto -> state = state.copy(scene = node.target, index = 0)
+                is Node.Goto -> {
+                    if ((node.target == Story.START || node.target == MEMORY_RETURN_SCENE) && FLAG_LOOPED in state.flags) {
+                        val deaths = state.param(PARAM_DEATHS)
+                        val keptFlags = buildSet {
+                            add(FLAG_LOOPED)
+                            if (state.rareDed == true || FLAG_RARE_DED in state.flags) add(FLAG_RARE_DED)
+                            if (BASE_NUMBER + deaths == DOUBLE_NUMBER) add(FLAG_NUM_DOUBLE)
+                            if (node.target == MEMORY_RETURN_SCENE) {
+                                when (memoryEventRoll().coerceIn(0, MEMORY_EVENT_ROLL_SIZE - 1)) {
+                                    in MEMORY_DOUBLE_RANGE -> add(FLAG_MEMORY_EVENT_DOUBLE)
+                                    in MEMORY_DED_RANGE -> add(FLAG_MEMORY_EVENT_DED)
+                                    in MEMORY_EMPTY_RANGE -> add(FLAG_MEMORY_EVENT_EMPTY)
+                                    in MEMORY_GLITCH_RANGE -> add(FLAG_MEMORY_EVENT_GLITCH)
+                                }
+                            }
+                        }
+                        val keptParams = if (deaths != 0) mapOf(PARAM_DEATHS to deaths) else emptyMap()
+                        state = state.copy(
+                            scene = node.target,
+                            index = 0,
+                            flags = keptFlags,
+                            params = keptParams,
+                            inventory = emptySet(),
+                            location = null,
+                            cast = emptyList(),
+                        )
+                    } else {
+                        state = state.copy(scene = node.target, index = 0)
+                    }
+                }
                 is Node.IfGoto -> state =
                     if ((node.flag in state.flags) != node.negate) state.copy(scene = node.target, index = 0) else next()
                 is Node.IfWhen -> state =
@@ -203,12 +314,14 @@ class StoryRunner(
                 }
                 is Node.Give -> state = next(inventory = state.inventory + node.item)
                 is Node.Take -> state = next(inventory = state.inventory - node.item)
-                is Node.SetLocation -> state = next(location = node.location)
+                is Node.SetLocation -> state = if (node.location != state.location) next(location = node.location, cast = emptyList()) else next()
+                is Node.Cast -> state = next(cast = node.members)
                 is Node.Reset -> state = next(
                     flags = state.flags.intersect(node.keep),
                     params = emptyMap(),
                     inventory = emptySet(),
                     location = null,
+                    cast = emptyList(),
                 )
             }
         }
@@ -219,10 +332,31 @@ class StoryRunner(
         params: Map<String, Int> = state.params,
         inventory: Set<String> = state.inventory,
         location: String? = state.location,
-    ) = state.copy(index = state.index + 1, flags = flags, params = params, inventory = inventory, location = location)
+        cast: List<CastMember> = state.cast,
+    ) = state.copy(index = state.index + 1, flags = flags, params = params, inventory = inventory, location = location, cast = cast)
 
     companion object {
         private const val MAX_AUTO_STEPS = 10_000
+        /** Канонический номер героя на первой жизни. Каждая смерть добавляет 1. */
+        private const val BASE_NUMBER = 524
+
+        /** Номер, на котором срабатывает флаг [FLAG_NUM_DOUBLE] (событие «двойник-курьер»): седьмое возрождение. */
+        private const val DOUBLE_NUMBER = 531
+        private const val PARAM_DEATHS = "deaths"
+        private const val RARE_DED_CHANCE = 20
+        private const val MEMORY_EVENT_ROLL_SIZE = 100
+        private const val MEMORY_RETURN_SCENE = "memory_flat"
+        private val MEMORY_DOUBLE_RANGE = 70..79
+        private val MEMORY_DED_RANGE = 80..89
+        private val MEMORY_EMPTY_RANGE = 90..94
+        private val MEMORY_GLITCH_RANGE = 95..99
+        const val FLAG_MEMORY_EVENT_DOUBLE = "MEMORY_EVENT_DOUBLE"
+        const val FLAG_MEMORY_EVENT_DED = "MEMORY_EVENT_DED"
+        const val FLAG_MEMORY_EVENT_EMPTY = "MEMORY_EVENT_EMPTY"
+        const val FLAG_MEMORY_EVENT_GLITCH = "MEMORY_EVENT_GLITCH"
+        const val FLAG_LOOPED = "LOOPED"
+        const val FLAG_NUM_DOUBLE = "NUM_531"
+        const val FLAG_RARE_DED = "RARE_DED"
 
         /**
          * Восстанавливает прогресс из сохранения. Прогресс никогда не сбрасывается молча:
@@ -233,6 +367,7 @@ class StoryRunner(
             data: SaveData,
             migrated: Boolean = false,
             language: Language = Language.DEFAULT,
+            translations: Map<String, String> = emptyMap(),
         ): LoadResult {
             if (data.scenarioId != null && data.scenarioId != story.scenarioId) {
                 return LoadResult.Incompatible(IncompatibleReason.SCENARIO_MISMATCH)
@@ -241,7 +376,7 @@ class StoryRunner(
                 return LoadResult.Incompatible(IncompatibleReason.VERSION_MISMATCH)
             }
             return try {
-                LoadResult.Loaded(StoryRunner(story, data.state, language), migrated)
+                LoadResult.Loaded(StoryRunner(story, data.state, language, translations), migrated)
             } catch (e: IllegalArgumentException) {
                 LoadResult.Incompatible(IncompatibleReason.INVALID_POSITION)
             } catch (e: IllegalStateException) {

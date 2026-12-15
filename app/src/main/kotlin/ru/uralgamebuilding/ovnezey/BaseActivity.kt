@@ -12,18 +12,24 @@ import ru.uralgamebuilding.ovnezey.engine.Language
  */
 abstract class BaseActivity : Activity() {
     protected val services: Services by lazy { Services.get(this) }
-    private var appliedLanguage: Language? = null
+    /** Язык, на котором построен текущий экран; экран, меняющий язык на месте, обновляет его сам. */
+    protected var appliedLanguage: Language? = null
+    /** Размер текста, на котором построен текущий экран. */
+    protected var appliedTextSizeStep: Int? = null
     private var overlay: View? = null
 
     override fun attachBaseContext(newBase: Context) {
-        val language = Services.get(newBase).settings.language
-        appliedLanguage = language
-        super.attachBaseContext(LocaleHelper.wrap(newBase, language))
+        val settings = Services.get(newBase).settings
+        appliedLanguage = settings.language
+        appliedTextSizeStep = settings.textSizeStep
+        super.attachBaseContext(LocaleHelper.wrap(newBase, settings.language))
     }
 
     override fun onResume() {
         super.onResume()
-        if (appliedLanguage != services.settings.language) recreate()
+        if ((appliedLanguage != services.settings.language) || (appliedTextSizeStep != services.settings.textSizeStep)) {
+            recreate()
+        }
     }
 
     @Suppress("DEPRECATION")

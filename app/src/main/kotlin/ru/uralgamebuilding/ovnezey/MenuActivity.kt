@@ -32,8 +32,22 @@ class MenuActivity : BaseActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         listOf(continueButton, newButton, loadButton, settingsButton).forEach { column.addView(it, PixelUi.matchWidth(this)) }
+        if (services.story?.developerEnabled == true) {
+            column.addView(
+                PixelUi.button(this, getString(R.string.menu_dev_scenes)) {
+                    startActivity(Intent(this, DeveloperScenesActivity::class.java))
+                },
+                PixelUi.matchWidth(this),
+            )
+        }
 
-        root.addView(column, FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val pad = PixelUi.metrics(this).pad * 2
+        column.setPadding(0, pad, 0, pad)
+        val scroll = android.widget.ScrollView(this).apply {
+            isFillViewport = true
+            addView(column, FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+        }
+        root.addView(scroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(root)
 
         services.storyError?.let { error ->

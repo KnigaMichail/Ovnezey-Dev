@@ -13,7 +13,6 @@ import android.view.View
 import ru.uralgamebuilding.ovnezey.engine.MinigameKind
 import ru.uralgamebuilding.ovnezey.engine.ShowKind
 import ru.uralgamebuilding.ovnezey.engine.TapMeter
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -30,7 +29,7 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     /** `true` успех, `false` провал. Для вставок всегда `true` (игрок нажал, чтобы продолжить). */
     var onFinished: ((Boolean) -> Unit)? = null
 
-    private enum class Mode { NONE, WAKE, BADGE, CRATE, FIGHT, WIRES, CITY, TERMINAL, DOOR }
+    private enum class Mode { NONE, WAKE, BADGE, CRATE, DRINKS, FIGHT, WIRES, CITY, TERMINAL, DOOR, STUB }
 
     private var mode = Mode.NONE
     private var active = false
@@ -50,6 +49,19 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     private var doneMs = 0L
     private var shake = 0f
     private var failed = false
+    private var drinkPlayerShots = 0
+    private var drinkPlayerLastShotMs = -500L
+    private var drinkMissMs = 0L
+    private val drinkColors = intArrayOf(
+        0xFF3CE6D0.toInt(), 0xFFE348D6.toInt(), 0xFFFF9D3D.toInt(),
+        0xFF8F70FF.toInt(), 0xFFFFD84A.toInt(), 0xFF55D879.toInt(),
+    )
+
+    // badge drag state
+    private var badgeDragActive = false
+    private var badgeDragX = 160f
+    private var badgeDragY = 150f
+    private var badgeSnapped = false
 
     private class Wire(val color: Int, var leftY: Float, var rightY: Float) { var connected = false }
     private var wires: List<Wire> = emptyList()
@@ -93,14 +105,28 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         this.label = label
         this.easy = easyMode
         this.count = if (easyMode && kind != MinigameKind.WIRES && kind != MinigameKind.BADGE) max(2, (count * 0.7f).toInt()) else count
-        this.seconds = if (easyMode) (seconds * 1.5f).toInt() else seconds
+        this.seconds = when {
+            seconds > 0 && easyMode -> (seconds * 1.5f).toInt()
+            seconds > 0 -> seconds
+            kind == MinigameKind.DRINKS -> 12
+            else -> seconds
+        }
         revealImage = reveal
+        drinkPlayerShots = 0
+        drinkPlayerLastShotMs = -500L
+        drinkMissMs = 0L
         mode = when (kind) {
             MinigameKind.WAKE -> Mode.WAKE.also { meter = TapMeter(this.count, if (easyMode) 0.07f else 0.12f) }
             MinigameKind.BADGE -> Mode.BADGE
             MinigameKind.CRATE -> Mode.CRATE
+            MinigameKind.DRINKS -> Mode.DRINKS
             MinigameKind.FIGHT -> Mode.FIGHT
             MinigameKind.WIRES -> Mode.WIRES.also { buildWires(count) }
+            MinigameKind.SURVIVE,
+            MinigameKind.HIDE,
+            MinigameKind.HACK,
+            MinigameKind.STEALTH,
+            MinigameKind.LIFT -> Mode.STUB
         }
         begin()
     }
@@ -120,6 +146,7 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
     private fun reset() {
         shownOpen = 0f; taps = 0; tapMs = 0L; doneMs = 0L; shake = 0f; failed = false
         dragWire = -1; wires = emptyList(); finished = false; hits.clear()
+        badgeDragActive = false; badgeDragX = 160f; badgeDragY = 150f; badgeSnapped = false
     }
 
     private fun begin() {
@@ -217,11 +244,13 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
             Mode.WAKE -> drawWake(t, dt)
             Mode.BADGE -> drawBadge(t)
             Mode.CRATE -> drawCrate(t, dt)
+            Mode.DRINKS -> drawDrinks(t, dt)
             Mode.FIGHT -> drawFight(t, dt)
             Mode.WIRES -> drawWires(t)
             Mode.CITY -> drawCity(t)
             Mode.TERMINAL -> drawTerminal(t)
             Mode.DOOR -> drawDoor(t)
+            Mode.STUB -> drawStub(t)
             Mode.NONE -> {}
         }
         if (active) postInvalidateOnAnimation()
@@ -266,60 +295,44 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         }
     }
 
-    // ---- Пропуск: терминал и карточка из спрайтов
+    // ---- Пропуск: игрок тянет карточку пальцем к терминалу
     private fun drawBadge(t: Long) {
         backdropDim(150)
-        val ok = tapMs != 0L && SystemClock.uptimeMillis() - tapMs > 480
+        // Терминал в центре верхней части
+        val ok = badgeSnapped && SystemClock.uptimeMillis() - tapMs > 500
         val term = sprite(if (ok) "badge_ok" else "badge_idle")
         val termH = 132f
         val termW = if (term != null) termH * term.width / term.height else 80f
-        val ty = 28f
-        picture(term, 160f - termW / 2, ty, termW, termH)
-        val slotY = ty + termH * 0.56f
+        val termX = 160f - termW / 2
+        val termY = 20f
+        picture(term, termX, termY, termW, termH)
+        // Слот приложения (цель): середина нижней трети терминала
+        val slotCx = 160f
+        val slotCy = termY + termH * 0.60f
+        // Карточка: следует за пальцем, пока не снэппится к слоту
         val card = sprite("badge_card")
         val cardH = 40f
         val cardW = if (card != null) cardH * card.width / card.height else 27f
-        val k = if (tapMs == 0L) 0f else ((SystemClock.uptimeMillis() - tapMs) / 450f).coerceIn(0f, 1f)
-        val ease = k * k * (3f - 2f * k)
-        val bob = if (tapMs == 0L) sin(t / 300.0).toFloat() * 2f else 0f
-        val cx = 62f + (160f - 62f) * ease
-        val cy = 150f + bob + (slotY - 150f) * ease
-        if (!ok) picture(card, cx - cardW / 2, cy - cardH / 2, cardW, cardH)
-        text(label, 12f, 1, PixelUi.ACCENT)
-        if (ok && SystemClock.uptimeMillis() - tapMs > 1100) end(true)
+        val bob = if (!badgeDragActive && !badgeSnapped) sin(t / 320.0).toFloat() * 2f else 0f
+        val cardCx = if (badgeSnapped) slotCx else badgeDragX
+        val cardCy = if (badgeSnapped) slotCy else badgeDragY + bob
+        if (!ok) picture(card, cardCx - cardW / 2, cardCy - cardH / 2, cardW, cardH)
+        // Подсказка-стрелка пока карточка не тронута
+        if (!badgeDragActive && !badgeSnapped && t > 800 && (t / 500) % 2 == 0L) {
+            box(badgeDragX - 1f, badgeDragY - 24f, 2f, 18f, PixelUi.ACCENT)
+            box(badgeDragX - 4f, badgeDragY - 10f, 8f, 2f, PixelUi.ACCENT)
+        }
+        text(label, 10f, 1, PixelUi.ACCENT)
+        if (ok) end(true)
     }
 
-    // ---- Контейнер: закрытый и открытый спрайты, трещины и ооз кодом
+    // ---- Контейнер: тапы открывают дверцу фоновой сцены
     private fun drawCrate(t: Long, dt: Float) {
-        backdropDim(140)
         shake = max(0f, shake - dt * 5f)
-        val sx = if (shake > 0f) sin(t / 25.0).toFloat() * 3f * shake else 0f
         val burst = doneMs != 0L
         val k = if (burst) ((SystemClock.uptimeMillis() - doneMs) / 600f).coerceIn(0f, 1f) else 0f
-        val img = sprite(if (burst) "crate_open" else "crate_closed")
-        val h = 112f * (1f + (if (burst) 0.06f * sin(k * PI).toFloat() else 0f))
-        val w = if (img != null) h * img.width / img.height else 100f
-        val left = 160f - w / 2 + sx
-        val top = 148f - h
-        if (!burst) {
-            val len = 6f + 16f * (taps.toFloat() / count + 0.2f)
-            for (i in 0..4) {
-                val x = 160f - w * 0.32f + i * w * 0.16f + sx
-                val l = len * (0.6f + 0.4f * (sin(t / 600.0 + i).toFloat() + 1f) / 2f)
-                box(x, 142f, 3f, l, 0xFF1C2A1A.toInt())
-                box(x - 1f, 142f + l, 5f, 3f, 0xFF2E4A24.toInt())
-            }
-        }
-        picture(img, left, top, w, h)
-        if (!burst) {
-            val rnd = Random(11)
-            for (i in 0 until taps) {
-                val cx = left + w * (0.2f + 0.6f * rnd.nextFloat())
-                val cy = top + h * (0.45f + 0.4f * rnd.nextFloat())
-                box(cx, cy, 2f, 9f, 0xFF05070A.toInt())
-                box(cx + 2f, cy + 4f, 7f, 2f, 0xFF05070A.toInt())
-            }
-        }
+        backdropDim(if (burst) 0 else 28)
+        if (burst) picture(revealImage, 0f, 0f, 320f, 180f, (k * 255).toInt())
         text(label, 16f, 1, PixelUi.ACCENT)
         box(80f, 168f, 160f, 4f, 0xFF202030.toInt())
         box(80f, 168f, 160f * (taps.toFloat() / count).coerceIn(0f, 1f), 4f, PixelUi.ACCENT)
@@ -339,6 +352,23 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         val bd = backdrop
         if (bd != null) c.drawBitmap(bd, null, Rect(fx(0f).toInt(), fy(0f).toInt(), fx(320f).toInt(), fy(180f).toInt()), bitmapPaint) else box(0f, 0f, 320f, 180f, 0xFF16141A.toInt())
         c.restore()
+        // Сын кредитора и подручный: наступают с ростом опасности, отступают под ударами игрока.
+        val progressNow = (taps.toFloat() / count).coerceIn(0f, 1f)
+        val enemyH = 132f
+        val jitter = shake * 3f
+        for ((name, baseX, mirror) in listOf(Triple("chars/creditor1", 104f, true), Triple("chars/thug", 216f, false))) {
+            val img = sprite(name) ?: continue
+            val w = enemyH * img.width / img.height
+            val dir = if (mirror) -1f else 1f
+            val x = baseX - dir * (danger * 16f) + dir * (progressNow * 34f) + sin(t / 70.0 + baseX).toFloat() * jitter
+            val y = 178f - enemyH + sin(t / 130.0 + baseX).toFloat() * 1.5f + jitter
+            val c2 = canvasRef ?: continue
+            c2.save()
+            if (mirror) c2.scale(-1f, 1f, fx(x), fy(y))
+            val left = if (mirror) x - w / 2 else x - w / 2
+            picture(img, left, y, w, enemyH, (255 * (1f - 0.35f * progressNow)).toInt())
+            c2.restore()
+        }
         box(0f, 0f, 320f, 180f, Color.argb((120 * danger).toInt(), 150, 0, 0))
         val now = SystemClock.uptimeMillis()
         for (hit in hits) {
@@ -362,6 +392,115 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
             box(0f, 0f, 320f, 180f, col)
             if (k >= 1f) end(!failed)
         }
+    }
+
+    // ---- Перепить Сэма: тап по движущейся рюмке, таймер и нарастающее опьянение Чарли
+    private fun drawDrinks(t: Long, dt: Float) {
+        val now = SystemClock.uptimeMillis()
+        shake = max(0f, shake - dt * 3f)
+        val totalMs = seconds.coerceAtLeast(1) * 1000L
+        val elapsed = t.coerceIn(0L, totalMs)
+        val leftMs = (totalMs - elapsed).coerceAtLeast(0L)
+        val intoxication = (drinkPlayerShots.toFloat() / (count + 1).toFloat()).coerceIn(0f, 1f)
+        drawDrinkBackdrop(elapsed, (intoxication + shake * 0.18f).coerceIn(0f, 1f))
+
+        val charlie = sprite("chars/charlie")
+        val sam = sprite("chars/sam")
+        val charlieBob = sin(elapsed / 190.0).toFloat() * intoxication * 4f
+        if (charlie != null) {
+            val h = 92f
+            val w = h * charlie.width / charlie.height
+            picture(charlie, 51f - w / 2f + charlieBob, 41f + charlieBob, w, h)
+        }
+        if (sam != null) {
+            val h = 92f
+            val w = h * sam.width / sam.height
+            picture(sam, 269f - w / 2f, 41f, w, h)
+        }
+
+        val opponentInterval = totalMs * 0.84f / count.coerceAtLeast(1)
+        val opponentShots = (elapsed / opponentInterval).toInt().coerceIn(0, count)
+        val samPour = if (opponentShots >= count) 1f else {
+            ((elapsed - opponentShots * opponentInterval) / opponentInterval).coerceIn(0f, 1f)
+        }
+        val playerPour = ((elapsed - drinkPlayerLastShotMs) / 520f).coerceIn(0f, 1f)
+        val playerX = drinkGlassX(elapsed, intoxication)
+        val playerY = 132f + sin(elapsed / 260.0 + drinkPlayerShots).toFloat() * intoxication * 3f
+        val hitRadius = (19f - intoxication * 9f).coerceAtLeast(9f)
+        val playerColor = drinkColors[drinkPlayerShots % drinkColors.size]
+        val samColor = drinkColors[opponentShots % drinkColors.size]
+
+        // Затемнённые таблички отделяют счёт и шоты от барного фона.
+        box(0f, 0f, 320f, 37f, Color.argb(185, 7, 9, 17))
+        text(label, 9f, 1, PixelUi.ACCENT)
+        text("ЧАРЛИ  $drinkPlayerShots       СЭМ  $opponentShots", 25f, 1, PixelUi.TEXT, maxW = 312f)
+        box(10f, 34f, 300f, 3f, 0xFF252638.toInt())
+        box(10f, 34f, 300f * (leftMs.toFloat() / totalMs), 3f, PixelUi.ACCENT)
+        text("${(leftMs + 999L) / 1000L} СЕК", 45f, 1, PixelUi.TEXT)
+
+        // Два стакана наполняются разными неоновыми шотами; у Чарли рюмка начинает вилять.
+        val samX = 211f
+        drawShotGlass(playerX, playerY, playerColor, playerPour, hitRadius)
+        drawShotGlass(samX, 132f, samColor, samPour, 15f)
+        if (now - drinkMissMs in 0L..180L) {
+            box(playerX - 2f, playerY - 24f, 4f, 4f, 0xFFFF586C.toInt())
+        }
+        text("ТАПНИ ПО ШОТУ", 158f, 1, PixelUi.ACCENT)
+
+        if (doneMs == 0L && leftMs == 0L) {
+            failed = drinkPlayerShots <= opponentShots
+            doneMs = now
+        }
+        if (doneMs != 0L) {
+            val finish = ((now - doneMs) / 750f).coerceIn(0f, 1f)
+            box(0f, 0f, 320f, 180f, Color.argb((145f * finish).toInt(), 0, 0, 0))
+            text(if (failed) "СЭМ ВЫИГРАЛ" else "ЧАРЛИ ВЫИГРАЛ", 91f, 1, PixelUi.ACCENT)
+            if (finish >= 1f) end(!failed)
+        }
+    }
+
+    private fun drawDrinkBackdrop(t: Long, intoxication: Float) {
+        val c = canvasRef ?: return
+        val bd = backdrop
+        if (bd == null || intoxication < 0.05f) {
+            backdropDim(35)
+            return
+        }
+        val left = fx(0f).toInt()
+        val right = fx(320f).toInt()
+        val top = fy(0f).toInt()
+        val bottom = fy(180f).toInt()
+        val bands = 8
+        for (i in 0 until bands) {
+            val bandTop = fy(180f * i / bands).toInt()
+            val bandBottom = fy(180f * (i + 1) / bands).toInt()
+            val offset = (sin(t / (105.0 - intoxication * 28.0) + i * 1.4).toFloat() * intoxication * 5f * unit).toInt()
+            c.save()
+            c.clipRect(left, bandTop, right, bandBottom)
+            c.drawBitmap(bd, null, Rect(left + offset, top, right + offset, bottom), bitmapPaint)
+            c.restore()
+        }
+        box(0f, 0f, 320f, 180f, Color.argb(35, 0, 0, 8))
+    }
+
+    private fun drinkGlassX(t: Long, intoxication: Float): Float {
+        val speed = 190.0 - intoxication * 75.0
+        val sway = 4f + intoxication * 15f
+        return 111f + sin(t / speed + drinkPlayerShots * 1.7).toFloat() * sway
+    }
+
+    private fun drawShotGlass(cx: Float, cy: Float, liquid: Int, fill: Float, hitRadius: Float) {
+        val outline = 0xFFD8E1E9.toInt()
+        box(cx - 8f, cy - 8f, 16f, 2f, outline)
+        box(cx - 7f, cy - 6f, 2f, 12f, outline)
+        box(cx + 5f, cy - 6f, 2f, 12f, outline)
+        box(cx - 6f, cy + 5f, 12f, 2f, outline)
+        val liquidHeight = 8f * fill.coerceIn(0f, 1f)
+        if (liquidHeight > 0f) box(cx - 5f, cy + 4f - liquidHeight, 10f, liquidHeight, liquid)
+        if (fill < 0.95f) box(cx - 1f, cy - 14f, 2f, 5f, liquid)
+        val pulse = 0.55f + 0.45f * sin(SystemClock.uptimeMillis() / 120.0).toFloat().let { (it + 1f) / 2f }
+        val marker = Color.argb((170 * pulse).toInt(), Color.red(liquid), Color.green(liquid), Color.blue(liquid))
+        box(cx - hitRadius, cy + 10f, hitRadius * 2f, 1f, marker)
     }
 
     // ---- Провода
@@ -483,10 +622,12 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         when (mode) {
             Mode.WIRES -> handleWireTouch(event)
+            Mode.BADGE -> handleBadgeTouch(event)
+            Mode.DRINKS -> handleDrinkTouch(event)
             else -> if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 when (mode) {
                     Mode.WAKE -> meter.tap()
-                    Mode.BADGE -> if (tapMs == 0L) tapMs = now
+                    Mode.STUB -> end(true)
                     Mode.CRATE -> if (doneMs == 0L) {
                         taps++; shake = 1f
                         if (taps >= count) doneMs = now
@@ -525,5 +666,62 @@ class EffectView @JvmOverloads constructor(context: Context) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> dragWire = -1
         }
+    }
+
+    /** Drag карточки к терминалу: DROP в радиусе слота защёлкивает и запускает анимацию успеха. */
+    private fun handleBadgeTouch(event: MotionEvent) {
+        if (badgeSnapped) return
+        val lx = logicalX(event.x)
+        val ly = logicalY(event.y)
+        val slotCx = 160f
+        val slotCy = 20f + 132f * 0.60f
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (abs(lx - badgeDragX) < 30f && abs(ly - badgeDragY) < 40f) badgeDragActive = true
+            }
+            MotionEvent.ACTION_MOVE -> if (badgeDragActive) {
+                badgeDragX = lx.coerceIn(16f, 304f)
+                badgeDragY = ly.coerceIn(16f, 164f)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (badgeDragActive) {
+                if (abs(lx - slotCx) < 26f && abs(ly - slotCy) < 22f) {
+                    badgeSnapped = true
+                    tapMs = SystemClock.uptimeMillis()
+                }
+                badgeDragActive = false
+            }
+        }
+    }
+
+    private fun handleDrinkTouch(event: MotionEvent) {
+        if (event.actionMasked != MotionEvent.ACTION_DOWN || doneMs != 0L) return
+        val elapsed = (SystemClock.uptimeMillis() - startMs).coerceIn(0L, seconds.coerceAtLeast(1) * 1000L)
+        val intoxication = (drinkPlayerShots.toFloat() / (count + 1).toFloat()).coerceIn(0f, 1f)
+        val cx = drinkGlassX(elapsed, intoxication)
+        val cy = 132f + sin(elapsed / 260.0 + drinkPlayerShots).toFloat() * intoxication * 3f
+        val radius = (19f - intoxication * 9f).coerceAtLeast(9f)
+        val fill = ((elapsed - drinkPlayerLastShotMs) / 520f).coerceIn(0f, 1f)
+        val x = logicalX(event.x)
+        val y = logicalY(event.y)
+        if (fill >= 0.62f && abs(x - cx) <= radius && abs(y - cy) <= radius + 8f) {
+            drinkPlayerShots++
+            drinkPlayerLastShotMs = elapsed
+            shake = 0.5f
+        } else {
+            drinkMissMs = SystemClock.uptimeMillis()
+            shake = 1f
+        }
+    }
+
+    /** Заглушка мини-игр, для которых пока не реализована игровая механика. */
+    private fun drawStub(t: Long) {
+        backdropDim(160)
+        box(60f, 58f, 200f, 64f, 0xFF2A2D38.toInt())
+        box(62f, 60f, 196f, 60f, 0xFF1C1E26.toInt())
+        text(label, 90f, 1, PixelUi.ACCENT, maxW = 188f)
+        val pressed = (t / 300) % 2 == 0L
+        box(110f, 116f, 100f, 24f, if (pressed) PixelUi.BUTTON_PRESSED else PixelUi.BUTTON)
+        text("ГОТОВО", 128f, 1, PixelUi.TEXT, maxW = 96f)
+        if (t > 600) hint(t)
     }
 }

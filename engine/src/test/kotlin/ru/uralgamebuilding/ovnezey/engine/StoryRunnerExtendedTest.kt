@@ -190,4 +190,92 @@ class StoryRunnerExtendedTest {
         assertFailsWith<IllegalArgumentException> { StoryRunner(story, GameState("nope", 0)) }
         assertNull(story.locationTitle(null, Language.RU))
     }
+
+    @Test
+    fun substitutesNumWith524PlusDeathsAndSetsNum531Flag() {
+        val s = ScriptParser.parse(
+            """
+            @scene start
+            @if NUM_531 -> special
+            [s.num] > Номер {num}.
+            @goto die
+            @scene special
+            [s.sp] > Особый {num}.
+            @end
+            @scene die
+            @param deaths +1
+            @set LOOPED
+            @goto start
+            """.trimIndent(),
+        )
+        val r0 = StoryRunner(s, rareDedRoll = { false })
+        assertEquals("Номер 524.", (r0.step as Step.Say).text)
+        r0.advance()
+        assertEquals(1, r0.state.param("deaths"))
+        assertEquals("Номер 525.", (r0.step as Step.Say).text)
+
+        val r24 = StoryRunner(s, GameState("start", 0, params = mapOf("deaths" to 7), rareDed = false))
+        assertTrue(StoryRunner.FLAG_NUM_DOUBLE in r24.state.flags)
+        assertEquals("Особый 531.", (r24.step as Step.Say).text)
+    }
+
+    @Test
+    fun rareDedIsRolledOnceAndPersistedInSave() {
+        val s = ScriptParser.parse(
+            """
+            @scene start
+            @if RARE_DED -> rare
+            > Обычный путь
+            @end
+            @scene rare
+            > Редкий дед
+            @end
+            """.trimIndent(),
+        )
+        val rRare = StoryRunner(s, rareDedRoll = { true })
+        assertTrue(StoryRunner.FLAG_RARE_DED in rRare.state.flags)
+        assertEquals(true, rRare.state.rareDed)
+        assertEquals("Редкий дед", (rRare.step as Step.Say).text)
+
+        val encoded = SaveFormat.encode(SaveData(rRare.state, s.scenarioId, s.scenarioVersion, 1L))
+        val decoded = (SaveFormat.decode(encoded) as DecodeResult.Ok).data
+        val restored = (StoryRunner.restore(s, decoded) as LoadResult.Loaded).runner
+        assertEquals(true, restored.state.rareDed)
+        assertEquals("Редкий дед", (restored.step as Step.Say).text)
+    }
+
+    @Test
+    fun deathResetClearsInventoryAndParamsWhileKeepingDeathsLoopedAndRareDed() {
+        val s = ScriptParser.parse(
+            """
+            @scene start
+            @if LOOPED -> after_loop
+            @give pda
+            @param glitch +3
+            @set SOME_FLAG
+            @goto act4
+            @scene act4
+            > Враг
+            @param deaths +1
+            @minigame wake 6 0 Очнуться
+            @set LOOPED
+            @goto start
+            @scene after_loop
+            > После смерти
+            @end
+            @scene rare_branch
+            @if RARE_DED -> after_loop
+            @end
+            """.trimIndent(),
+        )
+        val r = StoryRunner(s, rareDedRoll = { true })
+        assertEquals(setOf("pda"), r.state.inventory)
+        r.advance()
+        r.finishMinigame(true)
+        assertEquals("after_loop", r.state.scene)
+        assertTrue(r.state.inventory.isEmpty())
+        assertEquals(1, r.state.param("deaths"))
+        assertEquals(0, r.state.param("glitch"))
+        assertEquals(setOf(StoryRunner.FLAG_LOOPED, StoryRunner.FLAG_RARE_DED), r.state.flags)
+    }
 }

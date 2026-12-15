@@ -5,14 +5,15 @@ class StoryParseException(message: String, val line: Int? = null) :
 
 /**
  * Разбор текстового формата сценария (.ovn). Справочник формата: README.md.
- * Парсер ничего не знает об Android и проверяет сценарий целиком: ссылки на сцены, области и предметы,
- * наличие сцены start, корректное завершение каждой сцены, названия локаций.
+ * Поддерживает необязательные ключи локализации `[a.b.c]` перед переводимыми строками и проверяет
+ * их уникальность, ссылки на сцены, области и предметы, наличие сцены start и завершённость сцен.
  */
 object ScriptParser {
     private const val ID = "[A-Za-z0-9_]+"
     private const val NUM = """(\d+(?:\.\d+)?)"""
+    private val KEY_PREFIX = Regex("""^\[([A-Za-z0-9_.-]+)]\s+(.+)$""")
     private val OPTION = Regex("""^\*\s+(.+?)\s+->\s+($ID)(?:\s+\?\s*(.+))?$""")
-    private val HOTSPOT = Regex("""^\*\s+($ID)\s+$NUM\s+$NUM\s+$NUM\s+$NUM\s+(.+?)\s+->\s+($ID)(?:\s+\?\s*(.+))?$""")
+    private val HOTSPOT = Regex("""^\*\s+($ID)\s+$NUM\s+$NUM\s+$NUM\s+$NUM\s+(.+?)\s+->\s+($ID)(.*)$""")
     private val USE = Regex("""^@use\s+($ID)\s+($ID)\s*->\s*($ID)(?:\s+\?\s*(.+))?$""")
     private val FAIL = Regex("""^@fail\s+($ID|\*)\s*->\s*($ID)$""")
     private val IF = Regex("""^@if\s+(.+?)\s*->\s*($ID)$""")
@@ -22,6 +23,7 @@ object ScriptParser {
     private val SAY = Regex("""^([^:@>*#|]+?)(?:@(left|right))?:\s*(.+)$""")
     private val TRANSLATION = Regex("""^\|([a-z]{2})\s+(.+)$""")
     private val ITEM_FIELD = Regex("""^(name|desc|use):\s*(.*)$""")
+    private val CHOICE_POS = Regex("""^@choicepos:([^:\s]+):([^:\s]+)$""")
     private val ID_ONLY = Regex("^$ID$")
 
     private class ItemBuilder(val id: String, val line: Int) {
@@ -46,12 +48,19 @@ object ScriptParser {
         val locationTitles = LinkedHashMap<String, Named>()
         val usedLocations = LinkedHashMap<String, Int>()
         val items = LinkedHashMap<String, ItemDef>()
+        val sceneDroplets = LinkedHashMap<String, MutableList<DropletEffect>>()
+        val seenKeys = HashMap<String, Int>()
         var scenarioId = Story.DEFAULT_SCENARIO_ID
         var scenarioVersion = 1
         var scenarioDeclared = false
+        var developerEnabled = false
         var current: MutableList<Node>? = null
+        var currentSceneId: String? = null
         var options: MutableList<Option>? = null
         var choiceLine = 0
+        var choiceX = Node.Choice.DEFAULT_POS
+        var choiceY = Node.Choice.DEFAULT_POS
+        var pendingChoicePos: Pair<Float, Float>? = null
         var itemBuilder: ItemBuilder? = null
         var explore: ExploreBuilder? = null
         // Принимает строку перевода «|en ...» для последней текстовой строки; null, если переводить нечего.
@@ -60,7 +69,7 @@ object ScriptParser {
         fun closeChoice() {
             val opts = options ?: return
             if (opts.isEmpty()) throw StoryParseException("пустой @choice, нужен хотя бы один вариант «* текст -> сцена»", choiceLine)
-            current!!.add(Node.Choice(opts.toList()))
+            current!!.add(Node.Choice(opts.toList(), choiceX, choiceY))
             options = null
         }
 
@@ -101,13 +110,17 @@ object ScriptParser {
         fun duplicate(language: Language, n: Int): Nothing =
             throw StoryParseException("перевод на язык «${language.code}» для этой строки уже задан", n)
 
+        fun rejectKey(key: String?, n: Int) {
+            if (key != null) throw StoryParseException("ключ [$key] допустим только у переводимых строк", n)
+        }
+
         source.removePrefix("\uFEFF").lines().forEachIndexed { i, raw ->
             val n = i + 1
-            val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("#")) return@forEachIndexed
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEachIndexed
 
-            if (line.startsWith("|")) {
-                val m = TRANSLATION.matchEntire(line)
+            if (trimmed.startsWith("|")) {
+                val m = TRANSLATION.matchEntire(trimmed)
                     ?: throw StoryParseException("неверный перевод, ожидается «|en текст»", n)
                 val language = Language.fromCode(m.groupValues[1])
                     ?: throw StoryParseException("неподдерживаемый язык «${m.groupValues[1]}»", n)
@@ -121,6 +134,19 @@ object ScriptParser {
 
             attach = null
 
+            val keyMatch = if (trimmed.startsWith("[")) {
+                KEY_PREFIX.matchEntire(trimmed)
+                    ?: throw StoryParseException("неверный формат ключа локализации, ожидается «[ключ] строка»", n)
+            } else {
+                null
+            }
+            val key = keyMatch?.groupValues?.get(1)
+            val line = keyMatch?.groupValues?.get(2)?.trimStart() ?: trimmed
+            if (key != null) {
+                val prevLine = seenKeys.put(key, n)
+                if (prevLine != null) throw StoryParseException("ключ [$key] уже использован в строке $prevLine", n)
+            }
+
             // Блок @item: поля name:, desc:, use:. Заканчивается любой командой на «@».
             itemBuilder?.let { b ->
                 if (!line.startsWith("@")) {
@@ -131,7 +157,7 @@ object ScriptParser {
                         "name" -> {
                             if (value.isEmpty()) throw StoryParseException("пустое название предмета", n)
                             if (b.name != null) throw StoryParseException("name: для предмета «${b.id}» уже задано", n)
-                            b.name = Named(value.unescape())
+                            b.name = Named(value.unescape(), key = key)
                             attach = { lang, tr, ln ->
                                 val cur = b.name!!
                                 if (lang in cur.translations) duplicate(lang, ln)
@@ -139,17 +165,20 @@ object ScriptParser {
                             }
                         }
                         "desc" -> {
-                            b.description = Named(value.unescape())
+                            b.description = Named(value.unescape(), key = key)
                             attach = { lang, tr, ln ->
                                 val cur = b.description
                                 if (lang in cur.translations) duplicate(lang, ln)
                                 b.description = cur.copy(translations = cur.translations + (lang to tr))
                             }
                         }
-                        else -> b.consume = when (value) {
-                            "keep" -> false
-                            "consume" -> true
-                            else -> throw StoryParseException("use: принимает keep или consume, получено «$value»", n)
+                        else -> {
+                            rejectKey(key, n)
+                            b.consume = when (value) {
+                                "keep" -> false
+                                "consume" -> true
+                                else -> throw StoryParseException("use: принимает keep или consume, получено «$value»", n)
+                            }
                         }
                     }
                     return@forEachIndexed
@@ -171,8 +200,14 @@ object ScriptParser {
                         if (w <= 0f || h <= 0f || x + w > 1.0001f || y + h > 1.0001f) {
                             throw StoryParseException("область «$hotspotId» выходит за картинку: x+w и y+h не больше 1, w и h больше 0", n)
                         }
-                        val cond = g[8].takeIf { it.isNotEmpty() }?.let { condition(it, n) }
-                        b.hotspots.add(Hotspot(hotspotId, x, y, w, h, g[6].unescape(), g[7], condition = cond))
+                        val trailing = g[8].trim()
+                        val sparksMatch = Regex("""\bsparks:(\d+)\b""").find(trailing)
+                        val sparks = sparksMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                        val condText = trailing.replace(Regex("""\bsparks:\d+\b"""), "").trim().let {
+                            if (it.startsWith("?")) it.substring(1).trim() else it
+                        }
+                        val cond = condText.takeIf { it.isNotEmpty() }?.let { condition(it, n) }
+                        b.hotspots.add(Hotspot(hotspotId, x, y, w, h, g[6].unescape(), g[7], condition = cond, key = key, sparks = sparks))
                         val idx = b.hotspots.lastIndex
                         attach = { lang, tr, ln ->
                             val cur = b.hotspots[idx]
@@ -182,6 +217,7 @@ object ScriptParser {
                         return@forEachIndexed
                     }
                     line.startsWith("@use") -> {
+                        rejectKey(key, n)
                         val m = USE.matchEntire(line) ?: throw StoryParseException("ожидается «@use предмет область -> сцена»", n)
                         val cond = m.groupValues[4].takeIf { it.isNotEmpty() }?.let { condition(it, n) }
                         b.uses.add(UseRule(m.groupValues[1], m.groupValues[2], m.groupValues[3], cond))
@@ -189,6 +225,7 @@ object ScriptParser {
                         return@forEachIndexed
                     }
                     line.startsWith("@fail") -> {
+                        rejectKey(key, n)
                         val m = FAIL.matchEntire(line) ?: throw StoryParseException("ожидается «@fail область -> сцена» или «@fail * -> сцена»", n)
                         b.fails.add(FailRule(m.groupValues[1], m.groupValues[2]))
                         b.failLines.add(n)
@@ -215,6 +252,7 @@ object ScriptParser {
                             requiredFlag = simple?.name,
                             requireAbsent = simple?.negate ?: false,
                             condition = if (simple == null) cond else null,
+                            key = key,
                         ),
                     )
                     attach = { lang, tr, ln ->
@@ -233,6 +271,7 @@ object ScriptParser {
                 val arg = parts.getOrNull(1)?.trim().orEmpty()
                 when (cmd) {
                     "@scenario" -> {
+                        rejectKey(key, n)
                         if (scenarioDeclared) throw StoryParseException("@scenario уже объявлен", n)
                         val args = arg.split(Regex("\\s+"))
                         val version = args.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 1 && args.size == 2 }
@@ -241,12 +280,19 @@ object ScriptParser {
                         scenarioVersion = version
                         scenarioDeclared = true
                     }
+                    "@developer" -> {
+                        rejectKey(key, n)
+                        if (arg.isNotEmpty()) throw StoryParseException("@developer не принимает аргументы", n)
+                        if (scenes.isNotEmpty()) throw StoryParseException("@developer должен быть объявлен до первой сцены", n)
+                        if (developerEnabled) throw StoryParseException("@developer уже объявлен", n)
+                        developerEnabled = true
+                    }
                     "@character" -> {
                         val args = arg.split(Regex("\\s+"), limit = 2)
                         if (args.size < 2) throw StoryParseException("ожидается «@character идентификатор Имя»", n)
                         val charId = id(args[0], n, "персонажа")
                         if (characters.containsKey(charId)) throw StoryParseException("персонаж «$charId» уже объявлен", n)
-                        characters[charId] = Character(charId, Named(args[1].unescape()))
+                        characters[charId] = Character(charId, Named(args[1].unescape(), key = key))
                         attach = { lang, tr, ln ->
                             val cur = characters.getValue(charId)
                             if (lang in cur.name.translations) duplicate(lang, ln)
@@ -254,29 +300,154 @@ object ScriptParser {
                         }
                     }
                     "@item" -> {
+                        rejectKey(key, n)
                         val itemId = id(arg, n, "предмета")
                         if (items.containsKey(itemId)) throw StoryParseException("предмет «$itemId» уже объявлен", n)
                         itemBuilder = ItemBuilder(itemId, n)
                     }
                     "@scene" -> {
+                        rejectKey(key, n)
                         closeChoice()
                         val name = id(arg, n, "сцены")
                         if (scenes.containsKey(name)) throw StoryParseException("сцена «$name» уже объявлена в строке ${sceneLines[name]}", n)
                         current = mutableListOf<Node>().also { scenes[name] = it }
+                        currentSceneId = name
                         sceneLines[name] = n
                     }
                     else -> {
                         val scene = current ?: throw StoryParseException("команда $cmd вне сцены, сначала нужна «@scene имя»", n)
                         when (cmd) {
-                            "@choice" -> { options = mutableListOf(); choiceLine = n }
-                            "@explore" -> explore = ExploreBuilder(n)
+                            "@choicepos" -> {
+                                rejectKey(key, n)
+                                val m = CHOICE_POS.matchEntire(line)
+                                    ?: throw StoryParseException("ожидается «@choicepos:X:Y», где X и Y числа от 0.0 до 1.0", n)
+                                val x = m.groupValues[1].toFloatOrNull()?.takeIf { it.isFinite() }
+                                    ?: throw StoryParseException("координата X в @choicepos должна быть числом от 0.0 до 1.0", n)
+                                val y = m.groupValues[2].toFloatOrNull()?.takeIf { it.isFinite() }
+                                    ?: throw StoryParseException("координата Y в @choicepos должна быть числом от 0.0 до 1.0", n)
+                                if (x !in 0f..1f || y !in 0f..1f) {
+                                    throw StoryParseException("координаты @choicepos должны быть от 0.0 до 1.0", n)
+                                }
+                                pendingChoicePos = (if (x == 0f) 0f else x) to (if (y == 0f) 0f else y)
+                            }
+                            "@choice" -> {
+                                rejectKey(key, n)
+                                val pos = pendingChoicePos
+                                pendingChoicePos = null
+                                choiceX = pos?.first ?: Node.Choice.DEFAULT_POS
+                                choiceY = pos?.second ?: Node.Choice.DEFAULT_POS
+                                options = mutableListOf()
+                                choiceLine = n
+                            }
+                            "@explore" -> { rejectKey(key, n); pendingChoicePos = null; explore = ExploreBuilder(n) }
+                            "@droplet" -> {
+                                rejectKey(key, n)
+                                val params = LinkedHashMap<String, String>()
+                                for (token in arg.split(Regex("\\s+"))) {
+                                    val pair = token.split("=", limit = 2)
+                                    if (pair.size != 2 || pair[0] !in setOf("dir", "len", "speed", "count", "floor")) {
+                                        throw StoryParseException("ожидается «@droplet dir=down len=1.5 speed=4.0 count=6 [floor=0.82]»", n)
+                                    }
+                                    if (params.put(pair[0], pair[1]) != null) {
+                                        throw StoryParseException("параметр «${pair[0]}» в @droplet указан повторно", n)
+                                    }
+                                }
+                                if (!params.keys.containsAll(setOf("dir", "len", "speed", "count"))) {
+                                    throw StoryParseException("@droplet требует dir, len, speed и count; floor необязателен", n)
+                                }
+                                val direction = when (params.getValue("dir")) {
+                                    "right" -> DropletDirection.RIGHT
+                                    "left" -> DropletDirection.LEFT
+                                    "up" -> DropletDirection.UP
+                                    "down" -> DropletDirection.DOWN
+                                    else -> throw StoryParseException("dir в @droplet должен быть right, left, up или down", n)
+                                }
+                                val length = params.getValue("len").toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }
+                                    ?: throw StoryParseException("len в @droplet должен быть положительным числом", n)
+                                val speed = params.getValue("speed").toFloatOrNull()?.takeIf { it.isFinite() && it > 0f }
+                                    ?: throw StoryParseException("speed в @droplet должен быть положительным числом", n)
+                                val count = params.getValue("count").toIntOrNull()?.takeIf { it in 1..100 }
+                                    ?: throw StoryParseException("count в @droplet должен быть целым числом от 1 до 100", n)
+                                val floor = params["floor"]?.toFloatOrNull()?.takeIf { it.isFinite() && it in 0f..1f }
+                                    ?: if ("floor" in params) throw StoryParseException("floor в @droplet должен быть числом от 0 до 1", n) else null
+                                if (floor != null && direction != DropletDirection.DOWN) {
+                                    throw StoryParseException("floor в @droplet поддерживается только при dir=down", n)
+                                }
+                                val sceneId = currentSceneId ?: throw StoryParseException("@droplet допустим только внутри сцены", n)
+                                sceneDroplets.getOrPut(sceneId) { mutableListOf() }
+                                    .add(DropletEffect(direction, length, speed, count, floor))
+                            }
                             "@use", "@fail" -> throw StoryParseException("$cmd допустим только внутри блока @explore", n)
-                            "@goto" -> scene.add(Node.Goto(id(arg, n, "сцены")))
-                            "@set" -> scene.add(Node.SetFlag(id(arg, n, "флага")))
-                            "@end" -> scene.add(Node.End)
-                            "@reset" -> scene.add(
-                                Node.Reset(arg.split(Regex("\\s+")).filter { it.isNotEmpty() }.map { id(it, n, "флага") }.toSet()),
-                            )
+                            "@goto" -> { rejectKey(key, n); pendingChoicePos = null; scene.add(Node.Goto(id(arg, n, "сцены"))) }
+                            "@set" -> { rejectKey(key, n); scene.add(Node.SetFlag(id(arg, n, "флага"))) }
+                            "@end" -> { rejectKey(key, n); pendingChoicePos = null; scene.add(Node.End) }
+                            "@cast" -> {
+                                rejectKey(key, n)
+                                scene.add(
+                                    Node.Cast(
+                                        arg.split(Regex("\\s+")).filter { it.isNotEmpty() }.map { token ->
+                                            val p = token.split(":")
+                                            if (p.size !in 2..5) {
+                                                throw StoryParseException("ожидается «character:x[:bottom][:scale][:f]», получено «$token»", n)
+                                            }
+
+                                            val x = p[1].toFloatOrNull()?.takeIf { it in 0f..1f }
+                                                ?: throw StoryParseException("x в «$token» должен быть числом от 0 до 1", n)
+
+                                            val hasFlip = p.last() == "f"
+                                            if (hasFlip && p.size == 2) {
+                                                throw StoryParseException("неверный формат «$token»", n)
+                                            }
+
+                                            // Парсим bottom, scale в зависимости от наличия 'f'
+                                            var bottom: Float? = null
+                                            var scale = 1.0f
+
+                                            when {
+                                                p.size == 2 -> {} // character:x
+                                                p.size == 3 && hasFlip -> {} // character:x:f
+                                                p.size == 3 -> { // character:x:bottom
+                                                    if (p[2] != "_") {
+                                                        bottom = p[2].toFloatOrNull()?.takeIf { it in 0f..1f }
+                                                            ?: throw StoryParseException("bottom в «$token» должен быть числом от 0 до 1 или '_'", n)
+                                                    }
+                                                }
+                                                p.size == 4 && hasFlip -> { // character:x:bottom:f
+                                                    if (p[2] != "_") {
+                                                        bottom = p[2].toFloatOrNull()?.takeIf { it in 0f..1f }
+                                                            ?: throw StoryParseException("bottom в «$token» должен быть числом от 0 до 1 или '_'", n)
+                                                    }
+                                                }
+                                                p.size == 4 -> { // character:x:bottom:scale
+                                                    if (p[2] != "_") {
+                                                        bottom = p[2].toFloatOrNull()?.takeIf { it in 0f..1f }
+                                                            ?: throw StoryParseException("bottom в «$token» должен быть числом от 0 до 1 или '_'", n)
+                                                    }
+                                                    scale = p[3].toFloatOrNull()?.takeIf { it > 0f }
+                                                        ?: throw StoryParseException("scale в «$token» должен быть положительным числом", n)
+                                                }
+                                                p.size == 5 && hasFlip -> { // character:x:bottom:scale:f
+                                                    if (p[2] != "_") {
+                                                        bottom = p[2].toFloatOrNull()?.takeIf { it in 0f..1f }
+                                                            ?: throw StoryParseException("bottom в «$token» должен быть числом от 0 до 1 или '_'", n)
+                                                    }
+                                                    scale = p[3].toFloatOrNull()?.takeIf { it > 0f }
+                                                        ?: throw StoryParseException("scale в «$token» должен быть положительным числом", n)
+                                                }
+                                                else -> throw StoryParseException("неверный формат «$token»", n)
+                                            }
+
+                                            CastMember(id(p[0], n, "персонажа"), x, hasFlip, bottom, scale)
+                                        },
+                                    ),
+                                )
+                            }
+                            "@reset" -> {
+                                rejectKey(key, n)
+                                scene.add(
+                                    Node.Reset(arg.split(Regex("\\s+")).filter { it.isNotEmpty() }.map { id(it, n, "флага") }.toSet()),
+                                )
+                            }
                             "@minigame" -> {
                                 val m = MINIGAME.matchEntire(line) ?: throw StoryParseException(
                                     "ожидается «@minigame вид число секунды Подпись» с необязательным «-> успех» и «else провал»", n,
@@ -293,12 +464,20 @@ object ScriptParser {
                                     MinigameKind.CRATE -> 2..40
                                     MinigameKind.FIGHT -> 3..60
                                     MinigameKind.WIRES -> 2..6
+                                    MinigameKind.DRINKS -> 2..30
+                                    MinigameKind.SURVIVE -> 3..60
+                                    MinigameKind.HIDE -> 1..20
+                                    MinigameKind.HACK -> 2..20
+                                    MinigameKind.STEALTH -> 1..20
+                                    MinigameKind.LIFT -> 1..20
                                 }
                                 if (count !in range) throw StoryParseException("для «${kind.code}» число должно быть от ${range.first} до ${range.last}", n)
-                                if (kind == MinigameKind.FIGHT && seconds < 1) throw StoryParseException("для «fight» нужно ограничение по времени: секунд не меньше 1", n)
+                                if ((kind == MinigameKind.FIGHT || kind == MinigameKind.SURVIVE) && seconds < 1) {
+                                    throw StoryParseException("для «${kind.code}» нужно ограничение по времени: секунд не меньше 1", n)
+                                }
                                 val ok = g[5].ifEmpty { null }
                                 val fail = g[6].ifEmpty { null }
-                                scene.add(Node.Minigame(kind, count, seconds, g[4].unescape(), ok, fail))
+                                scene.add(Node.Minigame(kind, count, seconds, g[4].unescape(), ok, fail, key = key))
                                 val idx = scene.lastIndex
                                 attach = { lang, tr, ln ->
                                     val cur = scene[idx] as Node.Minigame
@@ -311,7 +490,7 @@ object ScriptParser {
                                 val kind = ShowKind.fromCode(m.groupValues[1]) ?: throw StoryParseException(
                                     "неизвестная вставка «${m.groupValues[1]}», допустимо: ${ShowKind.entries.joinToString { it.code }}", n,
                                 )
-                                scene.add(Node.Show(kind, m.groupValues[2].unescape()))
+                                scene.add(Node.Show(kind, m.groupValues[2].unescape(), key = key))
                                 val idx = scene.lastIndex
                                 attach = { lang, tr, ln ->
                                     val cur = scene[idx] as Node.Show
@@ -319,9 +498,10 @@ object ScriptParser {
                                     scene[idx] = cur.copy(translations = cur.translations + (lang to tr))
                                 }
                             }
-                            "@give" -> scene.add(Node.Give(id(arg, n, "предмета")))
-                            "@take" -> scene.add(Node.Take(id(arg, n, "предмета")))
+                            "@give" -> { rejectKey(key, n); scene.add(Node.Give(id(arg, n, "предмета"))) }
+                            "@take" -> { rejectKey(key, n); scene.add(Node.Take(id(arg, n, "предмета"))) }
                             "@param" -> {
+                                rejectKey(key, n)
                                 val m = PARAM.matchEntire(line)
                                     ?: throw StoryParseException("ожидается «@param имя +N», «@param имя -N» или «@param имя =N»", n)
                                 val (name, sign, magnitude, absolute) = m.destructured
@@ -339,16 +519,26 @@ object ScriptParser {
                                 scene.add(Node.SetLocation(locId))
                                 usedLocations.putIfAbsent(locId, n)
                                 if (args.size == 2) {
-                                    if (locationTitles.containsKey(locId)) throw StoryParseException("название локации «$locId» уже задано", n)
-                                    locationTitles[locId] = Named(args[1].unescape())
-                                    attach = { lang, tr, ln ->
-                                        val cur = locationTitles.getValue(locId)
-                                        if (lang in cur.translations) duplicate(lang, ln)
-                                        locationTitles[locId] = cur.copy(translations = cur.translations + (lang to tr))
+                                    val title = args[1].unescape()
+                                    val existing = locationTitles[locId]
+                                    if (existing != null) {
+                                        if (key != null || existing.name != title) {
+                                            throw StoryParseException("название локации «$locId» уже задано", n)
+                                        }
+                                    } else {
+                                        locationTitles[locId] = Named(title, key = key)
+                                        attach = { lang, tr, ln ->
+                                            val cur = locationTitles.getValue(locId)
+                                            if (lang in cur.translations) duplicate(lang, ln)
+                                            locationTitles[locId] = cur.copy(translations = cur.translations + (lang to tr))
+                                        }
                                     }
+                                } else {
+                                    rejectKey(key, n)
                                 }
                             }
                             "@if" -> {
+                                rejectKey(key, n)
                                 val m = IF.matchEntire(line)
                                     ?: throw StoryParseException("ожидается «@if условие -> сцена»", n)
                                 val cond = condition(m.groupValues[1], n)
@@ -364,7 +554,7 @@ object ScriptParser {
 
             val scene = current ?: throw StoryParseException("текст вне сцены, сначала нужна «@scene имя»", n)
             if (line.startsWith(">")) {
-                val idx = addSay(scene, null, Side.NONE, line.substring(1).trim().unescape())
+                val idx = addSay(scene, null, Side.NONE, line.substring(1).trim().unescape(), key)
                 attach = sayAttach(scene, idx) { lang, ln -> duplicate(lang, ln) }
                 return@forEachIndexed
             }
@@ -378,18 +568,27 @@ object ScriptParser {
                 else -> lastSide[speaker] ?: Side.LEFT
             }
             lastSide[speaker] = resolved
-            val idx = addSay(scene, speaker, resolved, text.unescape())
+            val idx = addSay(scene, speaker, resolved, text.unescape(), key)
             attach = sayAttach(scene, idx) { lang, ln -> duplicate(lang, ln) }
         }
         closeItem()
         closeChoice()
         closeExplore()
         validate(scenes, usedLocations, locationTitles, items)
-        return Story(scenes, scenarioId, scenarioVersion, characters, locationTitles, items)
+        return Story(
+            scenes,
+            scenarioId,
+            scenarioVersion,
+            characters,
+            locationTitles,
+            items,
+            developerEnabled,
+            sceneDroplets.mapValues { it.value.toList() },
+        )
     }
 
-    private fun addSay(scene: MutableList<Node>, speaker: String?, side: Side, text: String): Int {
-        scene.add(Node.Say(speaker, side, text))
+    private fun addSay(scene: MutableList<Node>, speaker: String?, side: Side, text: String, key: String?): Int {
+        scene.add(Node.Say(speaker, side, text, key = key))
         return scene.lastIndex
     }
 

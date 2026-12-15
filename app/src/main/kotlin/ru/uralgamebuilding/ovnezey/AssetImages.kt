@@ -25,4 +25,7 @@ object AssetImages {
     fun location(context: Context, locationId: String) = bitmap(context, "locations/$locationId.png")
 
     fun item(context: Context, itemId: String) = drawable(context, "items/$itemId.png")
+
+    /** Необязательная иконка интерфейса `ui/<name>.png` (например, стрелки перехода). Если файла нет, интерфейс рисует свой вариант. */
+    fun ui(context: Context, name: String) = bitmap(context, "ui/$name.png")
 }

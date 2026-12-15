@@ -5,6 +5,17 @@ enum class Side { LEFT, RIGHT, NONE }
 
 enum class ParamMode { ADD, SET }
 
+enum class DropletDirection { RIGHT, LEFT, UP, DOWN }
+
+/** Постоянный экранный эффект, объявленный командой @droplet внутри сцены. */
+data class DropletEffect(
+    val direction: DropletDirection,
+    val length: Float,
+    val speed: Float,
+    val count: Int,
+    val floor: Float? = null,
+)
+
 /** Вариант выбора. Условие показа: простой флаг задаётся [requiredFlag] и [requireAbsent], остальные условия в [condition]. */
 data class Option(
     val text: String,
@@ -13,12 +24,20 @@ data class Option(
     val requireAbsent: Boolean = false,
     val translations: Map<Language, String> = emptyMap(),
     val condition: Condition? = null,
+    val key: String? = null,
 ) {
     fun isVisible(state: GameState): Boolean =
         (requiredFlag == null || (requiredFlag in state.flags) != requireAbsent) &&
             (condition?.test(state) ?: true)
 
-    fun localized(language: Language): Option = copy(text = translations.resolve(text, language), translations = emptyMap())
+    fun localized(
+        language: Language,
+        external: Map<String, String> = emptyMap(),
+        transform: (String) -> String = { it },
+    ): Option = copy(
+        text = transform(translations.resolve(text, language, key, external)),
+        translations = emptyMap(),
+    )
 }
 
 /** Предмет. Иконка берётся из assets/items/<id>.png. [consume] значит, что предмет расходуется при успешном применении. */
@@ -43,6 +62,8 @@ data class Hotspot(
     val target: String,
     val translations: Map<Language, String> = emptyMap(),
     val condition: Condition? = null,
+    val key: String? = null,
+    val sparks: Int = 0,
 ) {
     fun isAvailable(state: GameState): Boolean = condition?.test(state) ?: true
 }
@@ -62,7 +83,7 @@ enum class MinigameKind(val code: String) {
     /** Проснуться: быстро тапать, пока «глаза» не откроются. Провала нет. */
     WAKE("wake"),
 
-    /** Приложить пропуск к терминалу: один тап. */
+    /** Приложить пропуск к терминалу: довести карточку до считывателя. */
     BADGE("badge"),
 
     /** Вскрыть ящик: [Node.Minigame.count] тапов без ограничения по времени. */
@@ -72,7 +93,25 @@ enum class MinigameKind(val code: String) {
     FIGHT("fight"),
 
     /** Соединить [Node.Minigame.count] пар проводов. */
-    WIRES("wires");
+    WIRES("wires"),
+
+    /** Перепить Сэма. */
+    DRINKS("drinks"),
+
+    /** Продержаться против преследователя. */
+    SURVIVE("survive"),
+
+    /** Укрыться от патрульного поезда. */
+    HIDE("hide"),
+
+    /** Взлом / калибровка контура. */
+    HACK("hack"),
+
+    /** Пробраться незаметно. */
+    STEALTH("stealth"),
+
+    /** Удержаться в падающей клети. */
+    LIFT("lift");
 
     companion object {
         fun fromCode(code: String): MinigameKind? = entries.firstOrNull { it.code == code }
@@ -100,9 +139,18 @@ sealed interface Node {
         val side: Side,
         val text: String,
         val translations: Map<Language, String> = emptyMap(),
+        val key: String? = null,
     ) : Node
 
-    data class Choice(val options: List<Option>) : Node
+    data class Choice(
+        val options: List<Option>,
+        val x: Float = DEFAULT_POS,
+        val y: Float = DEFAULT_POS,
+    ) : Node {
+        companion object {
+            const val DEFAULT_POS = 0.5f
+        }
+    }
     data class Goto(val target: String) : Node
     data class SetFlag(val flag: String) : Node
     data class IfGoto(val flag: String, val negate: Boolean, val target: String) : Node
@@ -131,6 +179,7 @@ sealed interface Node {
         val okTarget: String? = null,
         val failTarget: String? = null,
         val translations: Map<Language, String> = emptyMap(),
+        val key: String? = null,
     ) : Node
 
     /** Экранная вставка с текстом [text] (заголовок или сообщение об ошибке). Игрок нажимает, чтобы продолжить. */
@@ -138,7 +187,11 @@ sealed interface Node {
         val kind: ShowKind,
         val text: String,
         val translations: Map<Language, String> = emptyMap(),
+        val key: String? = null,
     ) : Node
+
+    /** Задаёт персонажей в полный рост в сцене; пустой список убирает всех. Смена локации тоже убирает всех. */
+    data class Cast(val members: List<CastMember>) : Node
 
     /** Сброс партии для петли: очищает флаги (кроме [keep]), параметры, рюкзак и локацию. */
     data class Reset(val keep: Set<String>) : Node
@@ -156,8 +209,31 @@ class Story(
     val characters: Map<String, Character> = emptyMap(),
     val locations: Map<String, Named> = emptyMap(),
     val items: Map<String, ItemDef> = emptyMap(),
+    val developerEnabled: Boolean = false,
+    val droplets: Map<String, List<DropletEffect>> = emptyMap(),
 ) {
-    fun locationTitle(id: String?, language: Language): String? = id?.let { locations[it]?.get(language) }
+    fun locationTitle(id: String?, language: Language, external: Map<String, String> = emptyMap()): String? =
+        id?.let { locations[it]?.get(language, external) }
+
+    fun usesFlag(flag: String): Boolean {
+        fun hasInCondition(c: Condition?): Boolean = when (c) {
+            is Condition.Flag -> c.name == flag
+            is Condition.All -> c.parts.any(::hasInCondition)
+            else -> false
+        }
+        return scenes.values.any { nodes ->
+            nodes.any { node ->
+                when (node) {
+                    is Node.SetFlag -> node.flag == flag
+                    is Node.IfGoto -> node.flag == flag
+                    is Node.IfWhen -> hasInCondition(node.condition)
+                    is Node.Choice -> node.options.any { it.requiredFlag == flag || hasInCondition(it.condition) }
+                    is Node.Explore -> node.hotspots.any { hasInCondition(it.condition) } || node.uses.any { hasInCondition(it.condition) }
+                    else -> false
+                }
+            }
+        }
+    }
 
     companion object {
         const val START = "start"

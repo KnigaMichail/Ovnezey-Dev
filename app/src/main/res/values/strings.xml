@@ -6,6 +6,10 @@
     <string name="menu_new_game">Новая игра</string>
     <string name="menu_load">Загрузить</string>
     <string name="menu_settings">Настройки</string>
+    <string name="menu_dev_scenes">Сцены разработчика</string>
+    <string name="dev_scenes_title">Выбор сцены</string>
+    <string name="dev_scenes_search">Фильтр по ID сцены</string>
+    <string name="dev_scenes_empty">Сцены не найдены</string>
     <string name="new_game_confirm">Начать новую игру? Автосохранение будет заменено.</string>
 
     <string name="game_menu">Меню</string>
@@ -55,4 +59,9 @@
     <string name="on">Вкл</string>
     <string name="off">Выкл</string>
     <string name="settings_easy_minigames">Упрощённые мини-игры</string>
+    <string name="settings_text_size">Размер текста</string>
+    <string name="text_size_small">Мелкий</string>
+    <string name="text_size_normal">Обычный</string>
+    <string name="text_size_large">Крупный</string>
+    <string name="text_size_huge">Очень крупный</string>
 </resources>

@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
 class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     class Spot(val id: String, val label: String, val x: Float, val y: Float, val w: Float, val h: Float)
 
-    var onSpotTap: ((String) -> Unit)? = null
+    var onSpotTap: ((id: String, x: Float, y: Float) -> Unit)? = null
     var onEmptyTap: (() -> Unit)? = null
 
     /** Вызывается в режиме автора по долгому нажатию с координатами в долях картинки. */
@@ -52,7 +52,36 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     }
 
     private var fx: List<LocationFx> = emptyList()
+    private var cast: List<ru.uralgamebuilding.ovnezey.engine.CastMember> = emptyList()
     private val fxPainter = LocationFxPainter(context)
+    private var tapSparkFx: TapSparkFx? = null
+
+    /** Запускает проигрывание искр в точке (x, y) в долях сцены. Возвращает длительность эффекта в мс. */
+    fun playSpotSparks(x: Float, y: Float, count: Int, startTimeMs: Long = android.os.SystemClock.uptimeMillis()): Long {
+        if (count <= 0) {
+            tapSparkFx = null
+            invalidate()
+            return 0L
+        }
+        val spark = TapSparkFx(x, y, count, startTimeMs)
+        tapSparkFx = spark
+        invalidate()
+        return spark.durationMs
+    }
+
+    fun clearSpotSparks() {
+        if (tapSparkFx != null) {
+            tapSparkFx = null
+            invalidate()
+        }
+    }
+
+    /** Персонажи в полный рост поверх картинки локации. */
+    fun setCast(list: List<ru.uralgamebuilding.ovnezey.engine.CastMember>) {
+        if (cast == list) return
+        cast = list
+        invalidate()
+    }
 
     /** Анимации поверх картинки локации; пустой список выключает анимацию. */
     fun setEffects(list: List<LocationFx>) {
@@ -68,6 +97,7 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     fun setSpots(list: List<Spot>) {
         spots = list
         pressedId = null
+        tapSparkFx = null
         invalidate()
     }
 
@@ -84,15 +114,31 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.BLACK)
         val bitmap = locationBitmap
+        val now = android.os.SystemClock.uptimeMillis()
+        var needAnim = false
         if (bitmap != null) {
             canvas.drawBitmap(bitmap, null, sceneRect, bitmapPaint)
-            if (fx.isNotEmpty()) {
-                fxPainter.draw(canvas, fx, sceneRect, android.os.SystemClock.uptimeMillis())
-                postInvalidateOnAnimation()
+            val animatedFx = fx.filterNot { it is LocationFx.Prop }
+            if (animatedFx.isNotEmpty()) {
+                fxPainter.draw(canvas, animatedFx, sceneRect, now)
+                needAnim = true
             }
+            fxPainter.drawDepthLayers(canvas, cast, fx, sceneRect)
         } else {
             fillPaint.color = PLACEHOLDER
             canvas.drawRect(sceneRect, fillPaint)
+        }
+        val spark = tapSparkFx
+        if (spark != null) {
+            val active = fxPainter.drawTapSparks(canvas, spark, sceneRect, now)
+            if (active) {
+                needAnim = true
+            } else {
+                tapSparkFx = null
+            }
+        }
+        if (needAnim) {
+            postInvalidateOnAnimation()
         }
         val m = PixelUi.metrics(context)
         linePaint.strokeWidth = m.stroke.toFloat()
@@ -105,6 +151,7 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
                 fillPaint.color = PRESSED_FILL
                 canvas.drawRect(rect, fillPaint)
             }
+            if (spot.id == GO_LEFT || spot.id == GO_RIGHT) drawArrow(canvas, rect, spot.id == GO_LEFT, pressed)
             // Пока для локации нет картинки, рамки и названия областей видны всегда, иначе нечего нажимать.
             if (pressed || debug || bitmap == null) {
                 linePaint.color = if (pressed) PixelUi.ACCENT else DEBUG_LINE
@@ -113,6 +160,39 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
             // Названия областей видны всегда: на готовой картинке иначе не понять, что можно нажать.
             drawLabel(canvas, spot.label, rect, if (pressed) PixelUi.ACCENT else DEBUG_LINE, m.textPx)
         }
+    }
+
+    private var arrowLeftIcon: Bitmap? = null
+    private var arrowRightIcon: Bitmap? = null
+    private var arrowIconsLoaded = false
+
+    /**
+     * Стрелка перехода между локациями на краю экрана (области go_left и go_right).
+     * Если в assets есть ui/arrow_left.png и ui/arrow_right.png, рисуются они, иначе пиксельная стрелка.
+     */
+    private fun drawArrow(canvas: Canvas, rect: Rect, left: Boolean, pressed: Boolean) {
+        if (!arrowIconsLoaded) {
+            arrowIconsLoaded = true
+            arrowLeftIcon = AssetImages.ui(context, "arrow_left")
+            arrowRightIcon = AssetImages.ui(context, "arrow_right")
+        }
+        val icon = if (left) arrowLeftIcon else arrowRightIcon
+        val size = min(rect.width(), rect.height() / 2)
+        val box = Rect(rect.centerX() - size / 2, rect.centerY() - size / 2, rect.centerX() + size / 2, rect.centerY() + size / 2)
+        if (icon != null) {
+            canvas.drawBitmap(icon, null, box, bitmapPaint)
+            return
+        }
+        val unit = max(2, size / 8)
+        fillPaint.color = if (pressed) PixelUi.ACCENT else ARROW_COLOR
+        for (row in -3..3) {
+            val reach = 4 - kotlin.math.abs(row)
+            val y = box.centerY() + row * unit - unit / 2
+            val x0 = if (left) box.left else box.right - reach * unit
+            canvas.drawRect(x0.toFloat(), y.toFloat(), (x0 + reach * unit).toFloat(), (y + unit).toFloat(), fillPaint)
+        }
+        val shaftX = if (left) box.left + 4 * unit else box.right - 8 * unit
+        canvas.drawRect(shaftX.toFloat(), (box.centerY() - unit / 2).toFloat(), (shaftX + 4 * unit).toFloat(), (box.centerY() + unit / 2 + unit % 2).toFloat(), fillPaint)
     }
 
     private fun drawLabel(canvas: Canvas, text: String, rect: Rect, color: Int, textPx: Int) {
@@ -169,7 +249,21 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
                 startId = null
                 invalidate()
                 if (!longPressFired) {
-                    if (hit != null && hit.id == id) onSpotTap?.invoke(hit.id) else onEmptyTap?.invoke()
+                    if (hit != null && hit.id == id) {
+                        val tapX = if (sceneRect.width() > 0) {
+                            ((event.x - sceneRect.left) / sceneRect.width()).coerceIn(hit.x, hit.x + hit.w)
+                        } else {
+                            hit.x + hit.w / 2f
+                        }
+                        val tapY = if (sceneRect.height() > 0) {
+                            ((event.y - sceneRect.top) / sceneRect.height()).coerceIn(hit.y, hit.y + hit.h)
+                        } else {
+                            hit.y + hit.h / 2f
+                        }
+                        onSpotTap?.invoke(hit.id, tapX, tapY)
+                    } else {
+                        onEmptyTap?.invoke()
+                    }
                 }
                 return true
             }
@@ -190,5 +284,10 @@ class SceneView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
         private val PRESSED_FILL = 0x66FFD24D
         private val DEBUG_LINE = 0xFF58E0A0.toInt()
         private val LABEL_BACKGROUND = 0xCC000000.toInt()
+        private val ARROW_COLOR = 0xFFF0F0FF.toInt()
+
+        /** Идентификаторы областей-стрелок перехода между локациями (на краях экрана). */
+        const val GO_LEFT = "go_left"
+        const val GO_RIGHT = "go_right"
     }
 }

@@ -6,6 +6,10 @@
     <string name="menu_new_game">New game</string>
     <string name="menu_load">Load</string>
     <string name="menu_settings">Settings</string>
+    <string name="menu_dev_scenes">Developer scenes</string>
+    <string name="dev_scenes_title">Choose a scene</string>
+    <string name="dev_scenes_search">Filter by scene ID</string>
+    <string name="dev_scenes_empty">No scenes found</string>
     <string name="new_game_confirm">Start a new game? The autosave will be replaced.</string>
 
     <string name="game_menu">Menu</string>
@@ -55,4 +59,9 @@
     <string name="on">On</string>
     <string name="off">Off</string>
     <string name="settings_easy_minigames">Easy minigames</string>
+    <string name="settings_text_size">Text size</string>
+    <string name="text_size_small">Small</string>
+    <string name="text_size_normal">Normal</string>
+    <string name="text_size_large">Large</string>
+    <string name="text_size_huge">Very large</string>
 </resources>
